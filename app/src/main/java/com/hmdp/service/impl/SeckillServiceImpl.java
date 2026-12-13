@@ -359,6 +359,13 @@ public class SeckillServiceImpl implements ISeckillService {
         // 5. 同步幂等快照为最终状态，客户端轮询立刻可见
         saveIdempotent(requestId, userId, activityId, orderId, STATUS_SUCCESS, "抢购成功");
 
+        // 5.1 写「已提交」标记：RocketMQ 事务回查时据此判定 COMMIT
+        try {
+            redis.opsForValue().set("yuelian:seckill:order:committed:" + orderId, "1", 1, java.util.concurrent.TimeUnit.HOURS);
+        } catch (Exception e) {
+            log.warn("写已提交标记失败 orderId={}", orderId, e);
+        }
+
         // 6. 旁路：事务消息通知下游（RocketMQ 未启用时为空操作）
         publishOrderEvent(order);
     }

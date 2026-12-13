@@ -29,11 +29,8 @@ spring:
         # 手动 ACK：只有真正落库成功才确认，失败的消息才有机会重试/进死信
         acknowledge-mode: manual
         prefetch: 10
-  # 以下三个仅在各中间件开关打开时才会真正连接
-  rocketmq:
-    name-server: ${ROCKETMQ_NAMESRV:127.0.0.1:9876}
-    producer:
-      group: ${ROCKETMQ_PRODUCER_GROUP:yuelian-seckill-producer}
+  # 以下两个仅在各中间件开关打开时才会真正连接
+  # 注意：RocketMQ 的配置前缀是顶层 rocketmq（不是 spring.rocketmq），见文件末尾
   kafka:
     bootstrap-servers: ${KAFKA_SERVERS:127.0.0.1:9092}
     consumer:
@@ -101,3 +98,10 @@ yuelian:
   demo:
     # 本地联调时把验证码放进响应体；生产必须 false
     expose-code: false
+
+# RocketMQ 客户端配置（rocketmq-spring-boot-starter 使用顶层前缀，不是 spring.rocketmq）
+rocketmq:
+  name-server: ${ROCKETMQ_NAMESRV:127.0.0.1:9876}
+  producer:
+    group: ${ROCKETMQ_PRODUCER_GROUP:yuelian-seckill-producer}
+    send-message-timeout: 3000

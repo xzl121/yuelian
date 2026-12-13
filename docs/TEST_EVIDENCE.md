@@ -318,3 +318,56 @@ yuelian.seckill.retry.queue
 | 延迟重试载体 | ZSET | TTL 队列 + DLX |
 | 消费确认 | `LREM` | `basicAck` |
 | 多消费者分片 | 需自建 | 原生竞争消费 |
+
+## 13. RocketMQ 事务消息验证（阶段 3）
+
+环境：`apache/rocketmq:5.1.0`，NameServer 9876 + Broker 10911（`brokerIP1=127.0.0.1` 以便宿主机可达）。
+
+### 启动与拓扑
+
+```
+$ rabbitmqctl ...  （略）
+$ mqadmin clusterList -n 127.0.0.1:9876
+DefaultCluster  broker-a  0  127.0.0.1:10911
+
+$ mqadmin topicList -n 127.0.0.1:9876
+yuelian-seckill-event
+%RETRY%yuelian-seckill-event-consumer      ← 消费者失败重试 topic（RocketMQ 自动创建）
+```
+
+### 端到端结果
+
+```
+抢券：{"success":true,"data":{"orderId":670918232877563975,"status":"PENDING"}}
+等待 15 秒后：
+Redis yuelian:seckill:event:count = 1
+```
+
+这证明：半消息发出 → 本地事务 COMMIT → 消费者收到 → 事件被消费，整条事务消息链路走通。
+
+### 三个踩过的坑（都是真实的）
+
+1. **配置前缀放错层级**
+   `rocketmq-spring-boot-starter` 用的是顶层 `rocketmq:`，不是 `spring.rocketmq:`。
+   放错时报 `Property 'nameServer' is required`，应用起不来。
+   （对比：Kafka 和 ES 才是 `spring.kafka` / `spring.elasticsearch`。）
+
+2. **本地事务监听器接口用错**
+   必须实现 Spring 封装的 `RocketMQLocalTransactionListener`，
+   返回 `RocketMQLocalTransactionState`；
+   用 RocketMQ 原生的 `TransactionListener` / `LocalTransactionState` 会报
+   `The rocketMQTemplate does not exist TransactionListener`（发送时报，不影响启动）。
+
+3. **枚举常量拼写**
+   Spring 封装版是 `UNKNOWN`（拼写正确），RocketMQ 原生是 `UNKNOW`（历史拼写错误）。
+   混用会编译失败。
+
+4. **`brokerIP1` 必须显式配置**
+   不配的话 broker 注册容器内网 IP（172.x），宿主机应用连不上；
+   表现为消息发不出、消费者连不上，但 broker 日志看起来一切正常。
+
+### 一次误判（值得记录）
+
+第一次验证时事件计数为 0，我一度怀疑事务消息没生效。
+实际原因是**测试手机号之前已抢过**，一人一单返回 409，根本没产生新订单 —— 自然没有事件。
+换新手机号后立刻正常。**验证失败时先确认「业务动作本身是否真的发生了」**。

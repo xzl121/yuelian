@@ -1,6 +1,6 @@
 {
   "state": "partial",
-  "completed_at": "2026-12-13T22:51:14+08:00",
+  "completed_at": "2026-12-13T23:46:08+08:00",
   "report": "reports/FINAL_REPORT.md",
   "verified": {
     "scripts_total": 68,
@@ -15,15 +15,15 @@
       "lua-sliding-window (18/18)",
       "redisson-token-bucket (429 生效)"
     ],
-    "detail": "docs/TEST_EVIDENCE.md"
+    "detail": "docs/TEST_EVIDENCE.md",
+    "rocketmq": "事务消息端到端（事件计数 1，topic + 消费组均创建）"
   },
   "coded_not_verified": [
-    "RocketMQ 事务消息（阶段 3）：代码完成，服务端镜像未拉完，未实跑",
-    "Kafka 埋点（阶段 4）：代码完成，服务端镜像未拉完，未实跑",
-    "Elasticsearch 搜索（阶段 5）：代码完成，服务端镜像未拉完，未实跑"
+    "Kafka 埋点（阶段 4）：代码完成，apache/kafka 镜像未拉完，未实跑",
+    "Elasticsearch 搜索（阶段 5）：代码完成，ES 镜像未拉完，未实跑"
   ],
   "remaining": [
-    "等 Docker Hub 拉完 rocketmq / kafka / elasticsearch 镜像后，用 scripts/verify-middleware.py 验证三条旁路",
+    "Kafka / Elasticsearch 镜像拉完后，用 scripts/verify-middleware.py 验证这两条旁路",
     "页面端到端浏览器回归（单页已写完，接口全部验证，浏览器点击流程未逐帧验证）",
     "认证 Redis 断连返回 503 的真实故障验证",
     "深分页在大数据量下的执行计划对比"
