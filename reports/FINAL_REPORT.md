@@ -100,19 +100,24 @@ java -jar app/target/hm-dianping-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev
 | 取消 | 本人 + 开课前 + CONFIRMED + version | 200 / 204 / 400 / 401 / 404 / 409 |
 | 再次预约 | 本人 + CANCELLED + version + 窗口 + 容量 | 200 / 204 / 400 / 401 / 404 / 409 |
 | 核销 | 该场馆工作人员 + 开课前 15 分钟至结束前 + version | 200 / 204 / 400 / 401 / 403 / 404 / 409 |
+| **秒杀活动详情** | 公开只读，含 DB 账本与 Redis 副本余量 | 200 / 404 |
+| **抢券** | 限流 → 幂等 → 窗口 → 副本预扣(Lua) → 投递队列 | 201 / 400 / 401 / 404 / 409 / 429 / 503 |
+| 查询秒杀订单 | 只能查自己的，最终状态由异步落库决定 | 200 / 401 / 404 |
 
 ## 7. 测试命令与真实结果
 
 | 命令 | 结果 |
 | --- | --- |
-| `mvn -f app/pom.xml -DskipTests compile` | 72 源文件，BUILD SUCCESS |
+| `mvn -f app/pom.xml -DskipTests compile` | 114 源文件，BUILD SUCCESS |
 | `python scripts/verify-baseline.py` | **9/9 通过** |
 | `python scripts/verify-booking.py` | **13/13 通过** |
 | `python scripts/verify-cancel.py` | **18/18 通过** |
 | `python scripts/verify-concurrency.py` | **10/10 通过** |
+| `python scripts/verify-seckill.py` | **18/18 通过** |
 | `mvn -Dtest=BookingRollbackTest test` | **1/1 通过** |
 
-明细输出见 `docs/TEST_EVIDENCE.md`。所有结果均在脱敏后的数据上跑出。
+合计 **69 项全部通过**。明细输出见 `docs/TEST_EVIDENCE.md`。
+所有结果均在脱敏后的数据上、在最终代码版本上重新跑过一遍。
 
 ## 8. 并发对账数据
 
@@ -128,6 +133,17 @@ java -jar app/target/hm-dianping-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev
 
 同一用户并发 5 次：`201×1 + 409×4`，逻辑记录 1 条，`occupied=1`。
 
+**秒杀并发**（库存 10，30 人抢）：
+
+| 指标 | 值 |
+| --- | --- |
+| 成功（201） | 10 |
+| 名额冲突（409） | 20 |
+| 意外异常 | 0 |
+| 数据库 `stock_remain` | 0 |
+| Redis 副本 `remain` | 0 |
+| 成功订单 / 发出的券 | 10 / 10 |
+
 ## 9. 关键实现
 
 - **名额唯一事实来源是 MySQL**：`occupied` 与预约记录同一事务提交，不在 Redis 维护副本。
@@ -138,10 +154,27 @@ java -jar app/target/hm-dianping-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev
 - **权限到场馆**：`tb_venue_staff(user_id, venue_id)`，不是「是工作人员就能核销」。
 - **不可见资源返回 404**：避免用状态码枚举他人预约编号。
 
+### 秒杀子系统（库存副本 + 异步下单）
+
+- **副本是 Hash 不是 String**：`total / remain / sold / updatedAt`，
+  恒等式 `total = remain + sold + 在途消息数` 让副本具备自检能力。
+- **三层防超卖**：Lua 原子判余量（峰值）→ `WHERE stock_remain > 0`（兜底）→ 唯一键（约束）。
+- **幂等三件套**：`requestId` 快照（重放不重复扣）、`SISMEMBER` 已购集合（快速拒绝）、
+  `UNIQUE(user_id, activity_id)`（数据库兜底）。
+- **可靠队列**：`BRPOPLPUSH` 原子移入处理中 → 成功后 `LREM` 确认 → 超时重新入队。
+- **失败重试与死信**：ZSET 延迟重试 → 重试耗尽进 DLQ 并回滚副本配额，
+  队列间转移全部 Lua 原子完成。
+- **对账三层 + 受控补偿**：DB 自洽 / 副本自洽 / 副本对齐；
+  仅在「无在途消息」且「连续 N 次不一致」时才以 DB 为准强制对齐。
+- **限流双实现**：`SeckillRateLimiter` 策略接口，Lua 滑动窗口 / Redisson 令牌桶配置切换，
+  两者分命名空间避免数据结构互相污染。
+- **分布式锁**：对账补偿用 `RLock` 互斥，多实例部署时不会来回改写副本。
+
 ## 10. 未完成事项
 
 | 项 | 说明 |
 | --- | --- |
+| 中间件阶段 2～5 | RabbitMQ / RocketMQ / Kafka / Elasticsearch 需 Docker 引擎，当前未启动；设计与改造点已写入 `docs/MIDDLEWARE_GUIDE.md` |
 | 页面端到端浏览器回归 | 单页已写好，接口全部验证；浏览器点击流程未逐帧验证 |
 | 认证 Redis 断连返回 503 | 代码已实现，未在真实断连下验证 |
 | 深分页性能 | 使用 LIMIT/OFFSET，未做大数量执行计划对比 |
@@ -151,6 +184,8 @@ java -jar app/target/hm-dianping-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev
 | 文件 | 用途 |
 | --- | --- |
 | `README.md` | 项目说明、启动、接口 |
+| `docs/SECKILL_DESIGN.md` | 秒杀子系统设计（副本、队列、重试、对账） |
+| `docs/MIDDLEWARE_GUIDE.md` | 中间件学习路线与双实现对比 |
 | `docs/ORIGIN.md` | 来源、许可、复用边界 |
 | `docs/PROJECT_SPEC.md` | 业务规则与验收口径 |
 | `docs/DESIGN_DECISIONS.md` | 9 条设计取舍 |

@@ -17,6 +17,11 @@
 设计取舍见 [docs/DESIGN_DECISIONS.md](docs/DESIGN_DECISIONS.md)，来源与许可见
 [docs/ORIGIN.md](docs/ORIGIN.md)，测试证据见 [docs/TEST_EVIDENCE.md](docs/TEST_EVIDENCE.md)。
 
+秒杀子系统（库存副本、可靠队列、重试与死信）见
+[docs/SECKILL_DESIGN.md](docs/SECKILL_DESIGN.md)；
+中间件学习路线与「同一问题的两种实现」见
+[docs/MIDDLEWARE_GUIDE.md](docs/MIDDLEWARE_GUIDE.md)。
+
 ## 技术栈
 
 | 组件 | 版本 | 说明 |
