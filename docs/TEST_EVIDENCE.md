@@ -1,0 +1,157 @@
+# 测试证据
+
+所有结果来自本机真实运行，不是设计预期。环境：Windows 10、Temurin JDK 8u514、
+MySQL 5.7.43、Redis 5.x、Spring Boot 2.3.12.RELEASE、后端端口 18083。
+
+## 1. 编译与启动
+
+```
+mvn -f app/pom.xml -DskipTests compile
+[INFO] Compiling 72 source files
+[INFO] BUILD SUCCESS
+
+java -jar target/hm-dianping-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev --server.port=18083
+Spring Boot :: (v2.3.12.RELEASE)
+The following profiles are active: dev
+Tomcat started on port(s): 18083 (http)
+HikariPool-1 - Start completed.
+```
+
+**启动日志中没有任何 Redis Stream 消费者错误**，说明旧秒杀链路确实未创建
+（`features.legacy-seckill.enabled` 默认 false）。
+
+## 2. 基线验收 `scripts/verify-baseline.py`（9/9）
+
+```
+PASS  公开场馆详情 200          | HTTP 200, name=拾光瑜伽馆（约练示范）
+PASS  未登录 /user/me 返回 401   | HTTP 401
+PASS  匿名新增场馆被拒           | HTTP 401
+PASS  发送验证码 200 且返回演示码
+PASS  登录成功并返回 token
+PASS  带 token 取身份 200        | userId=2004
+PASS  写场馆接口已移除（404/405）| HTTP 404
+PASS  退出 200
+PASS  退出后旧 token 失效 401    | HTTP 401
+合计 9 项，通过 9 项，失败 0 项
+```
+
+> 演示数据已全部改为虚构：`001-yuelian-schema.sql` 只保留表结构，
+> 原文件中的真实商户、探店文案、第三方图片与 4 个真实手机号均已移除。
+> 上述结果是在**脱敏后的数据**上重新跑出来的。
+
+Redis 存储实测：
+
+```
+TYPE  yuelian:login:token:<token>  →  string   ← 不是 hash，写入与刷新协议一致
+TTL                                 →  1800     ← 秒单位
+GET                                 →  {"nickName":"user_laq8sj13u9","icon":"","id":1011}
+```
+
+## 3. 预约验收 `scripts/verify-booking.py`（13/13）
+
+```
+PASS  未登录预约返回 401
+PASS  首次预约返回 201          | id=35, status=CONFIRMED, version=0
+PASS  重复预约返回 409          | 已预约过该场次，再次预约请使用重约接口
+PASS  满员场次返回 409          | 名额已满
+PASS  报名已截止返回 409        | 报名已截止
+PASS  报名未开始返回 409        | 报名尚未开始
+PASS  暂停发布场次返回 409      | 场次未开放报名
+PASS  不存在场次返回 404
+PASS  我的预约分页结构正确      | total=1 page=1 size=10 items=1
+PASS  非法分页参数返回 400      | page=0 / size=0 / size=51 / page=-1
+PASS  越界页码 total 不变且 items 为空
+PASS  occupied 与有效预约数一致 | 1=1, 3=6=6, 4=2=2, 5=3=3
+合计 13 项，通过 13 项，失败 0 项
+```
+
+## 4. 取消 / 重约 / 核销 `scripts/verify-cancel.py`（18/18）
+
+```
+PASS  学员预约场次 1            | id=60 version=0
+PASS  取消成功 200 且状态 CANCELLED | status=CANCELLED version=1
+PASS  取消后名额返还            | occupied 1 -> 0
+PASS  重复取消返回 204
+PASS  重复取消不再次返还名额
+PASS  再次预约成功 200 且 CONFIRMED | status=CONFIRMED version=2
+PASS  重放旧取消返回 409        | 预约已被修改，请刷新后重试
+PASS  重放旧取消未改动预约      | DB: CONFIRMED 2      ← 旧请求没有误伤新预约
+PASS  他人取消我的预约返回 404
+PASS  非法 expectedVersion 返回 400
+PASS  本场馆工作人员核销成功 200 且 CHECKED_IN
+PASS  重复核销返回 204
+PASS  核销不改变名额占用        | occupied=1
+PASS  跨场馆工作人员核销返回 403 | 只有该场馆的工作人员才能核销
+PASS  普通学员核销返回 403
+PASS  不存在预约返回 404
+PASS  occupied 与有效预约数一致 | 1=1, 3=6=6, 4=2=2, 5=3=3, 9=1=1
+合计 18 项，通过 18 项，失败 0 项
+```
+
+其中「重放旧取消未改动预约」是最关键的一条：取消→重约之后，再用**旧的 expectedVersion**
+发一次取消，必须 409 且数据库里仍是 `CONFIRMED version=2`，说明旧请求不会取消掉新一轮预约。
+
+## 5. 并发验收 `scripts/verify-concurrency.py`（10/10）
+
+场景：真实 MySQL，场次容量 10，30 个不同用户通过 `threading.Barrier` 同时发起预约。
+
+```
+PASS  30 个用户全部登录成功      | 30 / 30
+PASS  成功数恰好等于容量         | 201=10（容量 10）
+PASS  其余请求明确为名额冲突     | 409=20
+PASS  没有意外异常               | 异常状态: []
+PASS  occupied 等于成功数且不超过容量 | capacity=10 occupied=10
+PASS  有效预约记录数与 occupied 一致  | occupied=10 records=10
+
+同一用户并发 5 次（独立场次，容量 5）：
+PASS  同一用户并发提交只有一次成功 | 状态分布: [201, 409, 409, 409, 409]
+PASS  同一用户其余请求均为冲突     | 409 数量=4
+PASS  同一用户只留一条逻辑记录     | 记录数=1
+PASS  同一用户只占一个名额         | occupied=1
+合计 10 项，通过 10 项，失败 0 项
+```
+
+**这不是压测**：这里只断言结果分布（10/20/0）与最终一致性（occupied=10、记录=10），
+不产出 QPS 或延迟分位，因为没有固定负载与环境基线。
+
+测试结束后清理自己创建的场次与预约，不删除用户已有数据。
+
+## 6. 事务回滚 `app/src/test/java/com/hmdp/service/BookingRollbackTest.java`
+
+```
+mvn -Dtest=BookingRollbackTest test
+Tests run: 1, Failures: 0, Errors: 0
+BUILD SUCCESS
+```
+
+做法：在「名额已增加、预约尚未插入」之间注入 `IllegalStateException`，然后从**测试事务之外**
+查询数据库，断言 `occupied = 0` 且预约记录数为 0。
+
+该测试类**故意不加 `@Transactional`**：如果给测试包一层事务，业务方法即使没有 `@Transactional`
+也会「看起来」回滚，那样根本证明不了 Service 自己的事务边界。
+
+## 7. 场馆缓存
+
+```
+DEL yuelian:cache:shop:1        → 0（原无）
+GET /shop/1 （第一次）           → 200（回源数据库并写缓存）
+TYPE  yuelian:cache:shop:1      → string
+TTL                             → 599        ← CACHE_SHOP_TTL_SECONDS = 600
+GET /shop/1 （第二次）           → 200（命中缓存）
+
+GET /shop/99999（不存在的场馆）  → 200 空结果
+TTL  yuelian:cache:shop:99999   → 60          ← CACHE_NULL_TTL_SECONDS = 60
+内容                            → 空字符串
+```
+
+只验证了「命中 / 空值 / TTL」三类事实，**未做读库次数的仪器化统计**，
+因此不声称「命中后 SQL 次数下降 N 倍」。
+
+## 8. 没有验证的部分（如实列出）
+
+| 项 | 状态 |
+| --- | --- |
+| 认证依赖的 Redis 不可用时返回 503 | 代码已实现（`RedisConnectionFailureException` → 503），未在真实断连下验证 |
+| 页面端到端点击流程 | 页面已写好，后端接口已验证，但未用浏览器逐帧回归 |
+| 深分页性能 | 使用 `LIMIT/OFFSET`，未做大数据量下的执行计划对比 |
+| 高并发吞吐 | 未测 QPS，不声称任何性能数字 |

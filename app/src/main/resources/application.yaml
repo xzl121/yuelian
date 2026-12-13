@@ -1,0 +1,43 @@
+server:
+  port: ${YUELIAN_PORT:18083}
+
+spring:
+  application:
+    name: hmdp
+  profiles:
+    # 本地连接信息放在 application-dev.yaml（不提交），模板见 application-dev.yaml.example
+    active: ${YUELIAN_PROFILE:dev}
+  datasource:
+    driver-class-name: com.mysql.jdbc.Driver
+  redis:
+    lettuce:
+      pool:
+        max-active: 10
+        max-idle: 10
+        min-idle: 1
+        time-between-eviction-runs: 10s
+  jackson:
+    default-property-inclusion: non_null
+
+mybatis-plus:
+  type-aliases-package: com.hmdp.entity
+  configuration:
+    map-underscore-to-camel-case: true
+
+logging:
+  level:
+    # 默认 info：避免 debug 把验证码、token 等凭证写进日志
+    com.hmdp: info
+  pattern:
+    dateformat: mm:ss.SSS
+
+features:
+  # 原教程的秒杀链路（Redis Stream 消费者 + Redisson 锁）默认关闭。
+  # 关闭后不创建对应的 Service/Controller/Redisson Bean，启动后不会有消费循环报错。
+  legacy-seckill:
+    enabled: false
+
+yuelian:
+  demo:
+    # 本地联调时把验证码放进响应体；生产必须 false
+    expose-code: false

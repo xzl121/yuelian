@@ -1,0 +1,41 @@
+# 构建产物
+target/
+out/
+*.class
+*.jar
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# 本地连接配置（含真实口令，禁止提交）
+app/src/main/resources/application-dev.yaml
+
+# 工具链：本地 JDK、Maven、依赖仓库
+tools/
+
+# 日志
+logs/
+*.log
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 内部协作与规划文档：保留在本地，不随仓库公开
+START_WORKBUDDY.md
+给WorkBuddy的指令.txt
+docs/AI_HANDOFF.md
+docs/FIVE_DAY_PLAN.md
+docs/MASTER_EXECUTION_PLAN.md
+docs/REVIEW_AND_RESUME.md
+docs/ROUND_00_ASSIGNMENT.md
+docs/SOURCE_AUDIT_AND_FILE_PLAN.md
+reports/PROGRESS.md
+
+# 原工程自带 SQL（含真实商户与手机号，已由 app/sql/001 脱敏替代）
+app/src/main/resources/db/hmdp.sql
+
+# 原素材副本（含真实商户与手机号，不作为公开内容）
+docs/source/
