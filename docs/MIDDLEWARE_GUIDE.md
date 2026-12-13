@@ -256,3 +256,86 @@ docker run -d --name rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:3.12-manageme
    Redisson 的私有结构看不到，这个差异本身就是选型依据之一。
 4. **故意制造故障**：让消费者崩溃、让消息处理失败，观察重试与死信的行为。
    本项目已经验证过：坏消息 → 延迟重试 → 死信 → 库存回滚。
+
+## 七、阶段 3～5 的实现（已编码，开关控制）
+
+三个都是**旁路能力**：默认关闭，打开后不影响核心链路。
+代码已就绪，验证需要各自的服务端（镜像拉取中）。
+
+### 阶段 3：RocketMQ 事务消息
+
+```yaml
+seckill:
+  rocketmq:
+    enabled: false      # 打开后订单落库会发事务消息
+    topic: yuelian-seckill-event
+```
+
+**为什么用事务消息**：订单落库成功后要通知下游（本项目的发券/积分延伸）。
+普通消息做不到「落库成功则消息必达」——落库后进程崩了，消息就丢了。
+
+```text
+1. 发半消息（broker 暂存，消费者不可见）
+2. 执行本地事务（本项目：确认订单确实已落库）
+3. COMMIT → 消费者可见 ／ ROLLBACK → 丢弃
+4. 若生产者没送来 COMMIT，broker 回查 checkLocalTransaction
+```
+
+| 类 | 职责 |
+| --- | --- |
+| `SeckillEventProducer` | `sendMessageInTransaction` 发半消息 |
+| `SeckillTransactionListener` | `executeLocalTransaction` 判定 COMMIT/ROLLBACK；`checkLocalTransaction` 回查 |
+| `SeckillEventConsumer` | `@RocketMQMessageListener` 消费事件 |
+
+**要点**：回查不能贸然 ROLLBACK。查不到状态时返回 `UNKNOW` 让 broker 稍后再问，
+返回 ROLLBACK 会把真实订单的事件永久丢掉。
+
+### 阶段 4：Kafka 埋点
+
+```yaml
+seckill:
+  kafka:
+    enabled: false
+```
+
+**为什么用 Kafka 而不是前两个**：埋点是高吞吐、可容忍少量丢失、不需要事务的数据流，
+典型链路是「应用 → Kafka → 数仓/实时计算」。
+
+```java
+// 分区键用 userId：同一用户的行为落在同一分区，保证顺序
+kafkaTemplate.send(topic, String.valueOf(userId), json);
+```
+
+| 类 | 职责 |
+| --- | --- |
+| `SeckillMetricProducer` | 抢券成功后异步发埋点（分区键 = userId） |
+| `SeckillMetricConsumer` | `@KafkaListener` 消费并计数 |
+
+**与 Redis List 的差别**：Kafka 的位点由 consumer group 管理，重启后从上次 offset 继续；
+Redis List 需要自己维护「处理中队列 + 确认」。
+
+### 阶段 5：Elasticsearch 搜索
+
+```yaml
+seckill:
+  elasticsearch:
+    enabled: false
+```
+
+**为什么用 ES**：`LIKE '%瑜伽%'` 无法走索引，全表扫描；ES 的倒排索引把
+「文档 → 词」反转为「词 → 文档」，配合分词器还能命中同根词。
+
+```java
+// 多字段全文搜索
+QueryBuilders.multiMatchQuery(keyword, "name", "address")
+```
+
+| 类 | 职责 |
+| --- | --- |
+| `VenueDoc` | `@Document(indexName="yuelian_venue")`，name/address 用 Text + standard 分词 |
+| `VenueSearchService` | 全量重建索引（从 `tb_shop` 读）+ multiMatch 搜索 |
+| `VenueIndexRunner` | 启动时重建一次索引 |
+| `VenueSearchController` | `GET /venues/search?keyword=`、`POST /venues/search/reindex` |
+
+**索引与数据源的同步**：本项目用「启动全量重建」，生产环境更常见的是
+双写 + 定时全量对账，或 CDC（Canal / Debezium）。

@@ -64,6 +64,8 @@ public class SeckillServiceImpl implements ISeckillService {
     private final SeckillRateLimiter rateLimiter;
     private final SeckillOrderPublisher publisher;
     private final org.redisson.api.RedissonClient redisson;
+    private final org.springframework.beans.factory.ObjectProvider<com.hmdp.service.mq.SeckillMetricProducer> metricProducerProvider;
+    private final org.springframework.beans.factory.ObjectProvider<com.hmdp.service.mq.SeckillEventProducer> eventProducerProvider;
     private final RedisIdWorker idWorker;
     private final SeckillProperties props;
     private final Clock clock;
@@ -76,6 +78,8 @@ public class SeckillServiceImpl implements ISeckillService {
                               SeckillRateLimiter rateLimiter,
                               SeckillOrderPublisher publisher,
                               org.redisson.api.RedissonClient redisson,
+                              org.springframework.beans.factory.ObjectProvider<com.hmdp.service.mq.SeckillMetricProducer> metricProducerProvider,
+                              org.springframework.beans.factory.ObjectProvider<com.hmdp.service.mq.SeckillEventProducer> eventProducerProvider,
                               RedisIdWorker idWorker,
                               SeckillProperties props,
                               Clock clock) {
@@ -87,6 +91,8 @@ public class SeckillServiceImpl implements ISeckillService {
         this.rateLimiter = rateLimiter;
         this.publisher = publisher;
         this.redisson = redisson;
+        this.metricProducerProvider = metricProducerProvider;
+        this.eventProducerProvider = eventProducerProvider;
         this.idWorker = idWorker;
         this.props = props;
         this.clock = clock;
@@ -212,6 +218,9 @@ public class SeckillServiceImpl implements ISeckillService {
         SeckillSubmitResponse response =
                 new SeckillSubmitResponse(orderId, STATUS_PENDING, "已受理，正在生成订单");
         saveIdempotent(requestId, userId, activityId, orderId, STATUS_PENDING, response.getMessage());
+
+        // 旁路：埋点（Kafka 未启用时为空操作）
+        recordMetric(userId, activityId, "ACCEPTED", null);
         return response;
     }
 
@@ -349,6 +358,9 @@ public class SeckillServiceImpl implements ISeckillService {
 
         // 5. 同步幂等快照为最终状态，客户端轮询立刻可见
         saveIdempotent(requestId, userId, activityId, orderId, STATUS_SUCCESS, "抢购成功");
+
+        // 6. 旁路：事务消息通知下游（RocketMQ 未启用时为空操作）
+        publishOrderEvent(order);
     }
 
     // ---------------------------------------------------------------- 对账
@@ -473,6 +485,39 @@ public class SeckillServiceImpl implements ISeckillService {
         // 具体算法由 SeckillRateLimiter 的实现决定（滑动窗口 or 令牌桶）
         if (!rateLimiter.tryAcquire(key, limit, 1L)) {
             throw BusinessException.tooManyRequests("操作过于频繁，请稍后重试");
+        }
+    }
+
+    /**
+     * 旁路埋点：Kafka 未启用时 ObjectProvider 拿不到 bean，直接跳过。
+     * 埋点失败绝不影响抢券主流程。
+     */
+    private void recordMetric(Long userId, Long activityId, String result, String reason) {
+        com.hmdp.service.mq.SeckillMetricProducer producer = metricProducerProvider.getIfAvailable();
+        if (producer == null) {
+            return;
+        }
+        try {
+            producer.record(userId, activityId, result, reason);
+        } catch (Exception e) {
+            log.warn("埋点失败（忽略）userId={} activity={}", userId, activityId, e);
+        }
+    }
+
+    /**
+     * 旁路事件：RocketMQ 未启用时跳过。
+     * 订单已落库，事件发不出去也不影响业务，由对账兜底。
+     */
+    private void publishOrderEvent(SeckillOrder order) {
+        com.hmdp.service.mq.SeckillEventProducer producer = eventProducerProvider.getIfAvailable();
+        if (producer == null) {
+            return;
+        }
+        try {
+            producer.sendOrderCompleted(order.getId(), order.getUserId(),
+                    order.getActivityId(), order.getVoucherId());
+        } catch (Exception e) {
+            log.warn("订单事件发送失败（忽略）orderId={}", order.getId(), e);
         }
     }
 

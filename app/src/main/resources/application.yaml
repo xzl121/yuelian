@@ -29,6 +29,18 @@ spring:
         # 手动 ACK：只有真正落库成功才确认，失败的消息才有机会重试/进死信
         acknowledge-mode: manual
         prefetch: 10
+  # 以下三个仅在各中间件开关打开时才会真正连接
+  rocketmq:
+    name-server: ${ROCKETMQ_NAMESRV:127.0.0.1:9876}
+    producer:
+      group: ${ROCKETMQ_PRODUCER_GROUP:yuelian-seckill-producer}
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:127.0.0.1:9092}
+    consumer:
+      auto-offset-reset: earliest
+  elasticsearch:
+    rest:
+      uris: ${ES_URIS:http://127.0.0.1:9200}
 
 mybatis-plus:
   type-aliases-package: com.hmdp.entity
@@ -57,6 +69,21 @@ seckill:
   # 限流算法：lua = 手写滑动窗口（默认）；redisson = Redisson 令牌桶
   # 两种实现的差异见 docs/MIDDLEWARE_GUIDE.md
   rate-limiter: lua
+
+  # 以下三个是「旁路能力」，默认关闭，不影响核心链路
+  rocketmq:
+    # 订单落库后发事务消息通知下游（保证有订单必有事件）
+    enabled: false
+    topic: yuelian-seckill-event
+    consumer-group: yuelian-seckill-event-consumer
+  kafka:
+    # 抢券行为埋点（高吞吐、可容忍少量丢失）
+    enabled: false
+    topic: yuelian-seckill-metric
+    consumer-group: yuelian-seckill-metric-consumer
+  elasticsearch:
+    # 场馆全文搜索（替代 LIKE '%x%'）
+    enabled: false
   # 单用户每秒请求数（滑动窗口）
   user-qps: 5
   # 全局限流：所有用户合计每秒请求数
