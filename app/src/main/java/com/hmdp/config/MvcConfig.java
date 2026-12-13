@@ -23,6 +23,10 @@ public class MvcConfig implements WebMvcConfigurer {
                         "/shop/**",
                         // 场次列表是公开只读接口；预约写接口在 /sessions 与 /bookings 下，仍需登录
                         "/venues/**",
+                        // 秒杀活动详情公开；抢券 /seckill/{id}/orders 与查订单仍需登录
+                        "/seckill/activities/**",
+                        // 秒杀管理接口（SeckillAdminController 仅 dev 环境存在），本地预调用
+                        "/seckill/admin/**",
                         "/voucher/**",
                         "/shop-type/**",
                         "/upload/**",

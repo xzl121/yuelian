@@ -147,7 +147,56 @@ TTL  yuelian:cache:shop:99999   → 60          ← CACHE_NULL_TTL_SECONDS = 60
 只验证了「命中 / 空值 / TTL」三类事实，**未做读库次数的仪器化统计**，
 因此不声称「命中后 SQL 次数下降 N 倍」。
 
-## 8. 没有验证的部分（如实列出）
+## 8. 秒杀子系统 `scripts/verify-seckill.py`（16/16）
+
+真实 Redis 3.0 + MySQL 5.7，活动库存 10，30 个不同用户经启动闸门同时抢：
+
+```
+PASS  未登录抢券返回 401
+PASS  抢券返回 201 且状态 PENDING        | orderId=670820341982953473
+PASS  异步落库最终 SUCCESS
+PASS  相同 requestId 重放返回同一订单    | orderId 与首次一致
+PASS  重放不重复消耗库存                 | Redis 库存=99（首次扣的 1 个）
+PASS  同一用户再次抢券返回 409           | 每人限购 1 件
+PASS  未开始活动返回 409                 | 活动尚未开始
+PASS  超出单用户 QPS 返回 429            | 序列 [409,429,429,429,429,429,429,429]
+PASS  并发成功数等于库存                 | 201=10
+PASS  其余请求明确为冲突                 | 409=20
+PASS  没有意外异常                       | []
+PASS  数据库账本自洽                     | total=10 remain=0 成功订单=10
+PASS  成功订单数等于库存消耗
+PASS  每单都发出了一张券                 | 券=10 订单=10
+```
+
+三类证据的对应关系：
+
+| 关注点 | 证据 |
+| --- | --- |
+| 防超卖 | 30 并发仅 10 个 201，`remain` 恰好扣到 0，无 500 |
+| 幂等 | 同 requestId 重放返回同一 orderId，库存停在同一值 |
+| 一人一单 | 换 requestId 再抢被 Lua 的 SISMEMBER 拦住（409），不是靠数据库唯一键报错 |
+| 削峰 | 抢券响应只有 PENDING，落库由消费者在毫秒级完成 |
+| 补偿 | 失败路径回滚 Redis 配额，`releaseRedisQuota` 与扣减成对出现 |
+
+## 9. 秒杀链路的环境约束（重要）
+
+本机 Redis 为 **3.0.504**，不支持 Stream：
+
+```
+$ redis-cli xadd test:stream '*' k v
+ERR unknown command 'xadd'
+$ redis-cli info server | grep redis_version
+redis_version:3.0.504
+```
+
+因此改用 List 可靠队列（`LPUSH` + `BRPOPLPUSH` + `LREM` 确认 + 超时重入），
+而不是 Redis 5.0 才有的 `XADD`/`XREADGROUP`。这不是简化：至少一次投递、显式确认、
+崩溃重入、处理中队列这些可靠性要素都在，只是换了载体。
+
+原教程的旧实现（`VoucherOrderServiceImpl`）在 `stream.orders` 写入却用 `s1` 确认，
+流名不一致会导致消息被无限重投——这也是它默认必须关闭的原因。
+
+## 10. 没有验证的部分（如实列出）
 
 | 项 | 状态 |
 | --- | --- |

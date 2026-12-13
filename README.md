@@ -96,6 +96,55 @@ java -jar app/target/hm-dianping-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev
 **200 表示有状态变化并返回新 version；204 表示无状态变化的重复请求（无 body）。**
 401 未登录、403 角色或场馆不符、404 不存在或无权查看、409 状态/版本/名额冲突、400 参数不合法。
 
+## 秒杀子系统
+
+与场次预约并存的第二条业务线，专门体现 Redis 在高并发抢购里的作用。
+
+### 三层防超卖
+
+| 层 | 机制 | 作用 |
+| --- | --- | --- |
+| Redis 层 | Lua 脚本原子执行「判库存 + 判重 + 扣减 + 记录用户」 | 扛住峰值，绝大多数请求在这里被判定 |
+| 数据库层 | `UPDATE ... SET stock_remain = stock_remain - 1 WHERE stock_remain > 0` | 条件更新，永远不扣成负数 |
+| 约束层 | `UNIQUE(user_id, activity_id)` | 兜住重复下单，Redis 数据丢失时也不会多单 |
+
+### 完整链路
+
+```text
+启动预热  →  stock_remain 写入 Redis（setIfAbsent，重启不覆盖已扣减的库存）
+抢券请求  →  双维度限流（用户 5/s、全局 2000/s，滑动窗口 Lua）→ 超限 429
+          →  幂等查表（requestId → 订单快照）→ 命中则原样返回，不消耗库存
+          →  活动窗口校验（未开始/已结束 → 409）
+          →  Lua 原子扣减 + 一人一单（已购 → 409，无库存 → 409，未预热 → 503）
+          →  生成订单号（Redis 全局自增）→ LPUSH 入队 → 返回 201 + PENDING
+异步消费  →  BRPOPLPUSH 原子移入「处理中」队列 → 数据库条件扣库存 → 落订单 → 发券
+          →  成功 LREM 确认；失败保留在处理中，超时自动重入，不静默丢弃
+补偿      →  任一步失败：回滚 DB 库存 + 归还 Redis 配额 + 幂等快照置 FAILED
+对账      →  每分钟校验 total - 有效订单 == remain，并报告 Redis 与 DB 的偏差
+```
+
+### 接口
+
+| 方法与路径 | 说明 | 成功 |
+| --- | --- | --- |
+| `GET /seckill/activities/{id}` | 活动详情（含 DB 账本与 Redis 实时库存） | 200 |
+| `POST /seckill/{activityId}/orders` | 抢券，体为 `{requestId}`（客户端 UUID） | 201 + PENDING |
+| `GET /seckill/orders/{orderId}` | 查询最终状态，只能查自己的 | 200 |
+| `POST /seckill/admin/activities/{id}/preheat` | 手动预热，仅 dev 环境存在 | 200 |
+
+**抢券返回 201 只代表「已受理」**，最终结果靠轮询订单接口；这是削峰的关键，
+不让数据库事务卡在用户请求里。同一 `requestId` 重放返回同一订单号，且不重复扣库存。
+
+### 为什么用 List 而不是 Stream
+
+当前环境 Redis 为 **3.0.504**，`XADD`/`XREADGROUP` 在 5.0 才引入，直接使用会得到
+`ERR unknown command 'XREADGROUP'`（原教程的旧实现正是因此只能被开关关掉）。
+
+因此采用 List 可靠队列：`LPUSH` 投递 → `BRPOPLPUSH` 原子移入处理中 → 成功后 `LREM` 确认 →
+超时未确认则重新入队。语义上等价于「至少一次投递 + 显式确认」，且不依赖 Redis 5.0。
+
+配置集中在 `application.yaml` 的 `seckill` 段（开关、QPS、队列 key、确认超时）。
+
 ## 数据模型
 
 ```text
@@ -124,6 +173,7 @@ python scripts/verify-baseline.py      # 9 项：登录/身份/退出/旧写入�
 python scripts/verify-booking.py       # 13 项：预约/重复/满员/窗口/分页/对账
 python scripts/verify-cancel.py        # 18 项：取消/重约/核销/权限/重放
 python scripts/verify-concurrency.py   # 10 项：30 人争 10 名额 + 同用户并发
+python scripts/verify-seckill.py       # 16 项：秒杀幂等/限购/限流/防超卖/账本对账
 ```
 
 脚本会自动探测 MySQL 客户端（环境变量 `MYSQL_CLIENT` → `PATH` → 常见安装路径）。

@@ -37,6 +37,22 @@ features:
   legacy-seckill:
     enabled: false
 
+seckill:
+  # 新的秒杀子系统总开关：关闭后不注册消费者，抢券接口返回 503
+  enabled: true
+  # 单用户每秒请求数（滑动窗口）
+  user-qps: 5
+  # 全局限流：所有用户合计每秒请求数
+  global-qps: 2000
+  # 消费者批量与阻塞
+  consume-batch: 10
+  consume-block-ms: 2000
+  # 幂等快照保留 24 小时
+  idempotent-ttl-seconds: 86400
+  # 活动信息短缓存，避免每个抢券请求都查库
+  activity-cache-seconds: 5
+  max-retry: 3
+
 yuelian:
   demo:
     # 本地联调时把验证码放进响应体；生产必须 false

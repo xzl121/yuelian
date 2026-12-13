@@ -42,4 +42,11 @@ public class BusinessException extends RuntimeException {
     public static BusinessException serviceUnavailable(String message) {
         return new BusinessException(HttpStatus.SERVICE_UNAVAILABLE, message);
     }
+
+    /**
+     * 限流拒绝：429，客户端应退避重试而不是立即重发。
+     */
+    public static BusinessException tooManyRequests(String message) {
+        return new BusinessException(HttpStatus.TOO_MANY_REQUESTS, message);
+    }
 }
