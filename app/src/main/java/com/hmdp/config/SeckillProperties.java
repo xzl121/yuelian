@@ -18,6 +18,15 @@ public class SeckillProperties {
     /** 总开关：关闭后不注册消费者，接口返回 503 */
     private boolean enabled = true;
 
+    /**
+     * 秒杀下单的传输实现：
+     *   redis    Redis List 可靠队列（默认，无需额外服务）
+     *   rabbitmq RabbitMQ（Direct Exchange + TTL 重试队列 + 死信）
+     *
+     * 两种实现共用同一个 handleMessage，切换不影响业务逻辑。
+     */
+    private String transport = "redis";
+
     private String stockKeyPrefix = "yuelian:seckill:stock:";
 
     private String buyerKeyPrefix = "yuelian:seckill:buyers:";

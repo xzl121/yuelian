@@ -16,22 +16,20 @@ import com.hmdp.mapper.SeckillOrderMapper;
 import com.hmdp.mapper.UserCouponMapper;
 import com.hmdp.service.ISeckillService;
 import com.hmdp.service.SeckillStockReplica;
+import com.hmdp.service.mq.SeckillOrderPublisher;
 import com.hmdp.service.ratelimit.SeckillRateLimiter;
 import com.hmdp.utils.RedisIdWorker;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDateTime;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +62,7 @@ public class SeckillServiceImpl implements ISeckillService {
     private final StringRedisTemplate redis;
     private final SeckillStockReplica stockReplica;
     private final SeckillRateLimiter rateLimiter;
+    private final SeckillOrderPublisher publisher;
     private final org.redisson.api.RedissonClient redisson;
     private final RedisIdWorker idWorker;
     private final SeckillProperties props;
@@ -75,6 +74,7 @@ public class SeckillServiceImpl implements ISeckillService {
                               StringRedisTemplate redis,
                               SeckillStockReplica stockReplica,
                               SeckillRateLimiter rateLimiter,
+                              SeckillOrderPublisher publisher,
                               org.redisson.api.RedissonClient redisson,
                               RedisIdWorker idWorker,
                               SeckillProperties props,
@@ -85,6 +85,7 @@ public class SeckillServiceImpl implements ISeckillService {
         this.redis = redis;
         this.stockReplica = stockReplica;
         this.rateLimiter = rateLimiter;
+        this.publisher = publisher;
         this.redisson = redisson;
         this.idWorker = idWorker;
         this.props = props;
@@ -198,8 +199,8 @@ public class SeckillServiceImpl implements ISeckillService {
         message.put("ts", String.valueOf(System.currentTimeMillis()));
 
         try {
-            // 当前 Redis 为 3.0，无 Stream；用 List 做可靠队列（LPUSH + BRPOPLPUSH + 确认）
-            redis.opsForList().leftPush(props.queueKey(), JSONUtil.toJsonStr(message));
+            // 投递由 SeckillOrderPublisher 的实现决定：Redis List 或 RabbitMQ
+            publisher.publish(message);
         } catch (Exception e) {
             // 入队失败必须把预扣的库存还回去，否则 Redis 会永久少一个名额
             log.error("投递秒杀消息失败，回滚预扣 activity={} user={}", activityId, userId, e);

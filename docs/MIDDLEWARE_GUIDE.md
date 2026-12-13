@@ -8,7 +8,7 @@
 | 阶段 | 中间件 | 在本项目解决什么 | 核心学习点 | 前置条件 |
 | --- | --- | --- | --- | --- |
 | **1 ✅ 已落地** | **Redisson** | 限流器、分布式锁 | 手写 Lua vs 客户端封装；令牌桶 vs 滑动窗口；看门狗续期 | 无（纯 Java 库） |
-| 2 | RabbitMQ | 秒杀异步下单（替换 Redis List） | Exchange/Queue/Binding、ACK 机制、死信、延迟插件 | Docker |
+| **2 ✅ 已落地** | **RabbitMQ** | 秒杀异步下单（与 Redis List 可切换） | Exchange/Queue/Binding、手动 ACK、TTL+DLX 延迟重试、死信 | Docker（已跑通） |
 | 3 | RocketMQ | 事务消息（下单 + 扣库存最终一致） | 半消息、事务回查、顺序消息 | Docker |
 | 4 | Kafka | 行为埋点（浏览、点击、抢券） | 分区、消费者组、offset、重平衡 | Docker |
 | 5 | Elasticsearch | 场馆 / 订单搜索 | 倒排索引、分词、聚合 | Docker |
@@ -144,6 +144,67 @@ Lua 滑动窗口（默认）：verify-seckill 18/18 全通过
 | 死信队列 | 消息被拒绝 / TTL 到期 / 队列满 → 转入 DLX |
 | 延迟消息 | 插件实现，或「TTL + 死信」变通 |
 | 幂等消费 | 消息可能重复投递，消费端必须幂等（唯一键） |
+
+### 4.3 本项目的实现（已编码，配置切换即可启用）
+
+```yaml
+seckill:
+  transport: rabbitmq   # redis（默认）| rabbitmq
+```
+
+**拓扑**（`RabbitMqSeckillConfig`）：
+
+```text
+yuelian.seckill.exchange (direct, durable)
+  ├─ order  → yuelian.seckill.order.queue     ← RabbitMqSeckillConsumer 监听
+  └─ retry  → yuelian.seckill.retry.queue     ← 刻意不安排消费者
+                                               消息在此等 TTL(5s) 到期
+                                               到期后经死信回 order.queue
+yuelian.seckill.dlx (direct)
+  └─ dead   → yuelian.seckill.dlq.queue       ← 重试耗尽
+```
+
+**延迟重试用「TTL 队列 + 死信」实现，不装插件**——这是 RabbitMQ 原生做法，
+必须理解的一点：**没有消费者的队列不会投递，消息只会在里面静静等到 TTL 到期**。
+
+**失败处理**（`RabbitMqSeckillConsumer`）：
+
+```text
+处理成功 → basicAck
+处理失败且 retry < max
+   → publish 到 retry 队列（带 retry+1 头）+ basicAck 原消息
+处理失败且 retry >= max
+   → publish 到 dlx/dead + 回滚库存副本配额 + basicAck
+```
+
+**为什么用「ACK + 另投一条」而不是 `nack(requeue=true)`**：
+requeue 是**立即**重投，失败消息会立刻回到队首形成忙等循环，把消费者 CPU 打满。
+TTL 队列才真正实现了「等一会儿再试」。
+
+**关键配置**（`application.yaml`）：
+
+```yaml
+spring:
+  rabbitmq:
+    listener:
+      simple:
+        acknowledge-mode: manual   # 必须手动 ACK，否则失败消息会被自动确认
+        prefetch: 10               # 每个消费者最多预取 10 条，避免倾斜
+```
+
+### 4.4 与 Redis List 实现的对照
+
+| 维度 | Redis List | RabbitMQ |
+| --- | --- | --- |
+| 投递 | `LPUSH` | `convertAndSend` + 持久化 |
+| 消费 | `BRPOPLPUSH` 轮询 | `@RabbitListener` 推送 |
+| 确认 | `LREM processing` | `basicAck` |
+| 延迟重试 | ZSET（score=下次时间） | TTL 队列 + 死信 |
+| 死信 | 自建 DLQ List | DLX 路由到 dlq 队列 |
+| 多消费者 | 需自己分片 | 原生竞争消费 |
+| 运维界面 | `redis-cli` 看 List | 管理台看队列深度、速率 |
+
+**业务代码完全不改**：两种实现都调用同一个 `handleMessage(Map<String,String>)`。
 
 ### 4.3 启动步骤（Docker 启动后）
 

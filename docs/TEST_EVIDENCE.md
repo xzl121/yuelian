@@ -246,3 +246,75 @@ PASS  每单都发出了一张券                 | 券=10 订单=10
 
 `HSET key f1 v1 f2 v2`（多字段）是 Redis 4.0 才支持的，3.0 会报
 `ERR wrong number of arguments for 'hset' command`。预热脚本因此改用 `HMSET`。
+
+## 12. RabbitMQ 传输层验证（阶段 2）
+
+用 `--seckill.transport=rabbitmq` 启动，业务代码未改动：
+
+### 拓扑自动声明
+
+```
+$ rabbitmqctl list_queues name messages consumers
+yuelian.seckill.order.queue    0   1     ← @RabbitListener 已挂上消费者
+yuelian.seckill.retry.queue    0   0     ← 刻意无消费者，等 TTL 到期
+yuelian.seckill.dlq.queue      0   0
+
+$ rabbitmqctl list_exchanges name type
+yuelian.seckill.dlx        direct
+yuelian.seckill.exchange   direct
+```
+
+### 完整验收（同一套脚本，18/18）
+
+```
+PASS  抢券返回 201 且状态 PENDING
+PASS  异步落库最终 SUCCESS
+PASS  重放不重复消耗库存          | 副本 remain=99
+PASS  库存副本是 Hash 结构        | type=hash
+PASS  副本内部恒等式              | total=100 remain=99 sold=1
+PASS  同一用户再次抢券返回 409
+PASS  超出单用户 QPS 返回 429
+PASS  并发成功数等于库存          | 201=10
+PASS  其余请求明确为冲突          | 409=20
+PASS  没有意外异常                | []
+PASS  数据库账本自洽              | total=10 remain=0
+PASS  每单都发出了一张券          | 券=10 订单=10
+合计 18 项，通过 18 项，失败 0 项
+```
+
+### 重试与死信（TTL 队列 + DLX）
+
+注入一条 `orderId` 非数字的消息：
+
+```
+t=3s   order=0  retry=1  dlq=0     ← 失败后进入 TTL 重试队列
+t=9s   order=0  retry=0  dlq=1     ← 重试耗尽，进入死信
+```
+
+队列参数确认 TTL 生效：
+
+```
+yuelian.seckill.retry.queue
+  [{"x-message-ttl",5000},
+   {"x-dead-letter-exchange","yuelian.seckill.exchange"},
+   {"x-dead-letter-routing-key","order"}]
+```
+
+死信消息内容（重试 3 次后）：
+
+```
+"retry":"3"
+"lastError":"java.lang.NumberFormatException: For input string: ..."
+```
+
+这三点分别证明了：TTL 队列实现了延迟重试、重试有上限、死信保留失败现场。
+
+### 与 Redis List 的对照
+
+| 维度 | Redis List | RabbitMQ |
+| --- | --- | --- |
+| 同一套验收脚本 | 18/18 | 18/18 |
+| 业务代码 | 未改动 | 未改动 |
+| 延迟重试载体 | ZSET | TTL 队列 + DLX |
+| 消费确认 | `LREM` | `basicAck` |
+| 多消费者分片 | 需自建 | 原生竞争消费 |

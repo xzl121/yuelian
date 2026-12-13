@@ -18,6 +18,17 @@ spring:
         time-between-eviction-runs: 10s
   jackson:
     default-property-inclusion: non_null
+  # RabbitMQ：仅在 seckill.transport=rabbitmq 时实际使用
+  rabbitmq:
+    host: ${RABBITMQ_HOST:127.0.0.1}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:yuelian}
+    password: ${RABBITMQ_PASS:yuelian123}
+    listener:
+      simple:
+        # 手动 ACK：只有真正落库成功才确认，失败的消息才有机会重试/进死信
+        acknowledge-mode: manual
+        prefetch: 10
 
 mybatis-plus:
   type-aliases-package: com.hmdp.entity
@@ -40,6 +51,9 @@ features:
 seckill:
   # 新的秒杀子系统总开关：关闭后不注册消费者，抢券接口返回 503
   enabled: true
+  # 下单消息的传输实现：redis = Redis List 可靠队列（默认）；rabbitmq = RabbitMQ
+  # 切换后由对应的 Consumer 接管，业务逻辑 handleMessage 不变
+  transport: redis
   # 限流算法：lua = 手写滑动窗口（默认）；redisson = Redisson 令牌桶
   # 两种实现的差异见 docs/MIDDLEWARE_GUIDE.md
   rate-limiter: lua

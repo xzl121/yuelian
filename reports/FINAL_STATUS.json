@@ -1,16 +1,24 @@
 {
   "state": "partial",
-  "completed_at": "2026-12-13T21:56:51+08:00",
+  "completed_at": "2026-12-13T22:38:18+08:00",
   "report": "reports/FINAL_REPORT.md",
   "verified": {
     "scripts_total": 68,
     "scripts_passed": 68,
     "junit_total": 1,
     "junit_passed": 1,
+    "transports": [
+      "redis-list (18/18)",
+      "rabbitmq (18/18)"
+    ],
+    "rate_limiters": [
+      "lua-sliding-window (18/18)",
+      "redisson-token-bucket (429 生效)"
+    ],
     "detail": "docs/TEST_EVIDENCE.md"
   },
   "remaining": [
-    "中间件阶段 2～5（RabbitMQ / RocketMQ / Kafka / Elasticsearch）需 Docker 引擎，当前未启动；方案见 docs/MIDDLEWARE_GUIDE.md",
+    "中间件阶段 3～5（RocketMQ / Kafka / Elasticsearch）需 Docker 镜像，方案见 docs/MIDDLEWARE_GUIDE.md",
     "页面端到端浏览器回归（单页已写完，接口全部验证，浏览器点击流程未逐帧验证）",
     "认证 Redis 断连返回 503 的真实故障验证",
     "深分页在大数据量下的执行计划对比"

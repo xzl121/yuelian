@@ -49,7 +49,9 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 @Slf4j
 @Component
-@ConditionalOnProperty(prefix = "seckill", name = "enabled", havingValue = "true", matchIfMissing = true)
+// 只在 transport=redis 时启动：切到 rabbitmq 后由 RabbitMqSeckillConsumer 接管
+@ConditionalOnProperty(prefix = "seckill", name = "transport",
+        havingValue = "redis", matchIfMissing = true)
 public class SeckillOrderConsumer {
 
     private static final DefaultRedisScript<Long> TO_RETRY_SCRIPT = new DefaultRedisScript<>();

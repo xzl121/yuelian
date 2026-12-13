@@ -150,6 +150,35 @@ java -jar app/target/hm-dianping-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev
 
 配置集中在 `application.yaml` 的 `seckill` 段（开关、QPS、队列 key、确认超时）。
 
+### 传输层可选：Redis List 或 RabbitMQ
+
+```yaml
+seckill:
+  transport: redis      # 默认，Redis List 可靠队列，无需额外服务
+  # transport: rabbitmq # 换成 RabbitMQ（需 Docker 起 broker）
+```
+
+切换后由对应的 Consumer 接管，**业务代码 `handleMessage` 完全不改**：
+
+| | Redis List | RabbitMQ |
+| --- | --- | --- |
+| 投递 | `LPUSH` | `convertAndSend` + 持久化 |
+| 消费 | `BRPOPLPUSH` 轮询 | `@RabbitListener` 推送 |
+| 确认 | `LREM processing` | `basicAck`（手动） |
+| 延迟重试 | ZSET | TTL 队列 + 死信交换机 |
+| 死信 | 自建 DLQ | DLX 路由 |
+
+RabbitMQ 版起法：
+
+```powershell
+docker run -d --name yuelian-rabbitmq -p 5672:5672 -p 15672:15672 \
+  -e RABBITMQ_DEFAULT_USER=yuelian -e RABBITMQ_DEFAULT_PASS=yuelian123 \
+  rabbitmq:3.12-management
+java -jar app/target/*.jar --spring.profiles.active=dev --seckill.transport=rabbitmq
+```
+
+管理台 <http://localhost:15672>（yuelian / yuelian123）。
+
 ### 库存副本
 
 ```text
@@ -168,9 +197,7 @@ yuelian:seckill:buyers:{activityId}  Set   已购用户
 预热用 Lua 的 `TYPE` 判断：**副本已是 Hash 就绝不覆盖**，
 否则重启会把已扣减的余量改回数据库的旧值，直接造成超卖。
 
-### 失败重试与死信
-
-```text
+### 失败重试与死信```text
 处理中 processing
   ├─ 成功 → LREM 确认
   ├─ 失败且 retry <= maxRetry → 原子转移进延迟重试队列（ZSET，score = 下次可执行时间）
