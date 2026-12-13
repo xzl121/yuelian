@@ -40,6 +40,9 @@ features:
 seckill:
   # 新的秒杀子系统总开关：关闭后不注册消费者，抢券接口返回 503
   enabled: true
+  # 限流算法：lua = 手写滑动窗口（默认）；redisson = Redisson 令牌桶
+  # 两种实现的差异见 docs/MIDDLEWARE_GUIDE.md
+  rate-limiter: lua
   # 单用户每秒请求数（滑动窗口）
   user-qps: 5
   # 全局限流：所有用户合计每秒请求数

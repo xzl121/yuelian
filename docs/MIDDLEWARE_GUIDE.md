@@ -1,0 +1,197 @@
+# 中间件学习指南（结合本项目）
+
+目标：不是「为了用中间件而用」，而是**每个中间件解决项目里一个真实问题**，
+并且把同一问题的不同解法放在一起对比。
+
+## 一、路线总览
+
+| 阶段 | 中间件 | 在本项目解决什么 | 核心学习点 | 前置条件 |
+| --- | --- | --- | --- | --- |
+| **1 ✅ 已落地** | **Redisson** | 限流器、分布式锁 | 手写 Lua vs 客户端封装；令牌桶 vs 滑动窗口；看门狗续期 | 无（纯 Java 库） |
+| 2 | RabbitMQ | 秒杀异步下单（替换 Redis List） | Exchange/Queue/Binding、ACK 机制、死信、延迟插件 | Docker |
+| 3 | RocketMQ | 事务消息（下单 + 扣库存最终一致） | 半消息、事务回查、顺序消息 | Docker |
+| 4 | Kafka | 行为埋点（浏览、点击、抢券） | 分区、消费者组、offset、重平衡 | Docker |
+| 5 | Elasticsearch | 场馆 / 订单搜索 | 倒排索引、分词、聚合 | Docker |
+
+**环境现状**：`redis 3.0.504`（无 Stream）、Docker CLI 已装但引擎未启动。
+阶段 1 不需要额外服务，所以先落地；阶段 2 起需要先启动 Docker Desktop。
+
+## 二、同一问题的不同解法（最值得学的部分）
+
+### 2.1 限流
+
+| 实现 | 算法 | 数据结构 | 优点 | 代价 |
+| --- | --- | --- | --- | --- |
+| `LuaSlidingWindowRateLimiter` | 滑动窗口 | ZSET（时间戳） | 行为完全可控、无额外依赖 | 每次请求一次 ZADD + ZREMRANGEBYSCORE + ZCARD，写放大明显 |
+| `RedissonTokenBucketRateLimiter` | 令牌桶 | Redisson 私有 Hash | 允许突发、省掉自己维护脚本 | 多一个依赖；状态在私有结构里，`redis-cli` 看不出明细 |
+
+**行为差异（关键）**：
+- 滑动窗口：窗口内严格不超过 N 次，突发流量会被拒。
+- 令牌桶：桶有容量，**允许突发**——攒了 5 个令牌时可以瞬间放 5 个。
+
+**切换方式**：
+
+```yaml
+seckill:
+  rate-limiter: lua      # 默认，手写滑动窗口
+  # rate-limiter: redisson   # Redisson 令牌桶
+```
+
+或启动时覆盖：`--seckill.rate-limiter=redisson`
+
+**⚠️ 踩过的坑**：两种实现共用 key 命名空间会互相污染——
+令牌桶用 Hash、滑动窗口用 ZSET，切换实现后 Lua 脚本对 Redisson 留下的 Hash 执行
+`ZREMRANGEBYSCORE` 会抛 `WRONGTYPE`，被限流器的 catch 捕获后**一律拒绝**，
+表现为「所有请求 429」。
+
+所以实现里必须分命名空间：
+
+```java
+Lua:      yuelian:seckill:rate:lua:{key}
+Redisson: yuelian:seckill:rate:rb:{key}
+```
+
+### 2.2 互斥
+
+| 实现 | 机制 | 适用 |
+| --- | --- | --- |
+| Lua / `SETNX` + 过期 | 手动续期 | 临界区很短、能容忍锁过期 |
+| Redisson `RLock` | 可重入 + **看门狗自动续期** | 临界区时长不确定 |
+
+本项目在对账补偿里用了 `RLock`：
+
+```java
+RLock lock = redisson.getLock("yuelian:lock:reconcile:" + activityId);
+// 等待 0 秒：拿不到说明别的实例正在处理，本次直接跳过
+if (lock.tryLock(0, 10, TimeUnit.SECONDS)) {
+    try { stockReplica.forceSync(activityId, dbRemain); }
+    finally { lock.unlock(); }
+}
+```
+
+**为什么要锁**：多实例部署时对账任务同时运行，不加锁可能两个实例来回改写副本。
+**为什么 `tryLock(0, ...)`**：不排队等待，拿不到就跳过——补偿本来就该只由一个实例做。
+
+### 2.3 异步下单
+
+| 方案 | 状态 | 说明 |
+| --- | --- | --- |
+| Redis List 可靠队列 | ✅ 已落地 | `BRPOPLPUSH` 原子移入 + 确认 + 延迟重试 + 死信 |
+| Redis Stream 消费者组 | ❌ 需要 Redis 5.0+ | 原生支持消费者组、ACK 计数、消息回溯 |
+| RabbitMQ | 阶段 2 | 完整 AMQP 语义、延迟插件、多消费者分片 |
+| RocketMQ | 阶段 3 | 事务消息、顺序消息、阿里生态 |
+
+### 2.4 延迟重试
+
+| 方案 | 实现 | 特点 |
+| --- | --- | --- |
+| 手写 ZSET | ✅ 已落地 | score = 下次可执行时间，`ZRANGEBYSCORE` 取到期 + 原子转移 |
+| Redisson `RDelayedQueue` | 可选 | 封装好但依赖 Redisson 内部轮询 |
+| RabbitMQ 延迟插件 | 阶段 2 | 消息级 TTL + 死信交换器，或 `rabbitmq_delayed_message_exchange` |
+
+## 三、阶段 1：Redisson（已落地）
+
+### 3.1 落地内容
+
+| 文件 | 作用 |
+| --- | --- |
+| `config/SeckillRedissonConfig` | 秒杀专用的 RedissonClient（与旧秒杀链路的配置分开） |
+| `service/ratelimit/SeckillRateLimiter` | 限流器抽象接口 |
+| `service/ratelimit/LuaSlidingWindowRateLimiter` | 手写滑动窗口实现 |
+| `service/ratelimit/RedissonTokenBucketRateLimiter` | Redisson 令牌桶实现 |
+| `SeckillServiceImpl.acquireRate` | 改为依赖接口，不关心具体算法 |
+| `SeckillServiceImpl.forceSyncWithLock` | 对账补偿加分布式锁 |
+
+### 3.2 验证结果
+
+```text
+Redisson 令牌桶：连发 8 次 → [409,409,409,409,409,429,429,429]
+                  前 5 次放行（被一人一单拦成 409），后 3 次被限流
+
+Lua 滑动窗口（默认）：verify-seckill 18/18 全通过
+```
+
+限流在业务判断**之前**——这点从「前 5 次是 409 而不是 429」可以确认。
+
+### 3.3 学习要点
+
+1. **为什么 Redisson 不能替代 Lua**：库存扣减是「判重 + 判余量 + 扣减 + 记已购」四步必须原子，
+   Redisson 没有现成的高级结构，仍然要写脚本。Redisson 的价值在锁、延迟队列这类**通用**能力。
+2. **看门狗**：`RLock` 默认 30 秒过期，如果业务没执行完会自动续期；手写 `SETNX` 做不到。
+3. **可重入**：同一线程重复加锁不会死锁，手写方案需要自己维护重入计数。
+4. **令牌桶 vs 滑动窗口**不是优劣问题，是**业务需求**：允许突发选令牌桶，严格限速选滑动窗口。
+
+## 四、阶段 2：RabbitMQ（待 Docker 启动）
+
+### 4.1 改造点
+
+把秒杀下单从 Redis List 换成 RabbitMQ：
+
+```text
+现在：LPUSH yuelian:queue:seckill  →  BRPOPLPUSH 消费
+换成：rabbitTemplate.convertAndSend(exchange, routingKey, message)  →  @RabbitListener 消费
+```
+
+业务代码 `handleMessage(Map<String,String>)` **不需要改**——这正是接口抽象的价值。
+
+### 4.2 关键概念
+
+| 概念 | 要理解什么 |
+| --- | --- |
+| Exchange | 消息路由规则：direct / fanout / topic / headers |
+| Queue + Binding | 队列与交换器的绑定关系、routingKey 匹配 |
+| ACK 机制 | auto / manual ack，**手动 ACK 才是可靠投递的前提** |
+| 死信队列 | 消息被拒绝 / TTL 到期 / 队列满 → 转入 DLX |
+| 延迟消息 | 插件实现，或「TTL + 死信」变通 |
+| 幂等消费 | 消息可能重复投递，消费端必须幂等（唯一键） |
+
+### 4.3 启动步骤（Docker 启动后）
+
+```powershell
+docker run -d --name rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:3.12-management
+# 管理台 http://localhost:15672  guest/guest
+```
+
+然后引入 `spring-boot-starter-amqp`，把 `SeckillOrderConsumer` 的消费端替换掉。
+
+## 五、阶段 3～5 要点
+
+### RocketMQ（事务消息）
+
+解决「下单」和「扣库存」不在同一事务的最终一致性：
+
+```text
+1. 发送半消息（消费者不可见）
+2. 执行本地事务（落订单）
+3. commit / rollback
+4. 若超时未 commit → broker 回查本地事务状态
+```
+
+学习要点：半消息机制、回查、顺序消息、消息堆积处理。
+
+### Kafka（埋点）
+
+把「谁在什么时候浏览了哪个场馆」这类高频、可丢失的数据投给 Kafka：
+
+```text
+分区键 = userId（保证同一用户顺序）
+消费者组 = 不同业务各自消费，互不影响
+```
+
+学习要点：分区与顺序的权衡、offset 提交、重平衡、为什么不适合做业务事务消息。
+
+### Elasticsearch（搜索）
+
+场馆搜索从 `LIKE %keyword%` 换成 ES：
+
+学习要点：倒排索引、分词器（IK）、相关性打分、聚合、索引与数据库的同步（双写 / CDC）。
+
+## 六、学习方法建议
+
+1. **先跑通再优化**：每个中间件先用最简配置跑通链路，再理解它的可靠性机制。
+2. **对比式学习**：同一个问题（本项目里的「限流」「延迟重试」）用两种方案实现，
+   对比数据结构、行为差异、故障模式——比只学一种记得牢。
+3. **用 redis-cli 看内部状态**：手写实现的状态能直接看（ZSET 的成员、分数），
+   Redisson 的私有结构看不到，这个差异本身就是选型依据之一。
+4. **故意制造故障**：让消费者崩溃、让消息处理失败，观察重试与死信的行为。
+   本项目已经验证过：坏消息 → 延迟重试 → 死信 → 库存回滚。

@@ -16,6 +16,7 @@ import com.hmdp.mapper.SeckillOrderMapper;
 import com.hmdp.mapper.UserCouponMapper;
 import com.hmdp.service.ISeckillService;
 import com.hmdp.service.SeckillStockReplica;
+import com.hmdp.service.ratelimit.SeckillRateLimiter;
 import com.hmdp.utils.RedisIdWorker;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -57,18 +58,13 @@ public class SeckillServiceImpl implements ISeckillService {
     private final java.util.concurrent.ConcurrentHashMap<Long, Integer> mismatchCounter =
             new java.util.concurrent.ConcurrentHashMap<>();
 
-    private static final DefaultRedisScript<Long> RATE_LIMIT_SCRIPT = new DefaultRedisScript<>();
-
-    static {
-        RATE_LIMIT_SCRIPT.setLocation(new ClassPathResource("lua/rate_limit.lua"));
-        RATE_LIMIT_SCRIPT.setResultType(Long.class);
-    }
-
     private final SeckillActivityMapper activityMapper;
     private final SeckillOrderMapper orderMapper;
     private final UserCouponMapper userCouponMapper;
     private final StringRedisTemplate redis;
     private final SeckillStockReplica stockReplica;
+    private final SeckillRateLimiter rateLimiter;
+    private final org.redisson.api.RedissonClient redisson;
     private final RedisIdWorker idWorker;
     private final SeckillProperties props;
     private final Clock clock;
@@ -78,6 +74,8 @@ public class SeckillServiceImpl implements ISeckillService {
                               UserCouponMapper userCouponMapper,
                               StringRedisTemplate redis,
                               SeckillStockReplica stockReplica,
+                              SeckillRateLimiter rateLimiter,
+                              org.redisson.api.RedissonClient redisson,
                               RedisIdWorker idWorker,
                               SeckillProperties props,
                               Clock clock) {
@@ -86,6 +84,8 @@ public class SeckillServiceImpl implements ISeckillService {
         this.userCouponMapper = userCouponMapper;
         this.redis = redis;
         this.stockReplica = stockReplica;
+        this.rateLimiter = rateLimiter;
+        this.redisson = redisson;
         this.idWorker = idWorker;
         this.props = props;
         this.clock = clock;
@@ -148,8 +148,8 @@ public class SeckillServiceImpl implements ISeckillService {
         }
 
         // 1. 双维度限流：先用户后全局，避免单个用户打满全局配额
-        acquireRate(props.userRateKey(userId), props.getUserQps());
-        acquireRate(props.globalRateKey(), props.getGlobalQps());
+        acquireRate("user:" + userId, props.getUserQps());
+        acquireRate("global", props.getGlobalQps());
 
         // 2. 幂等：同一 requestId 已受理过则原样返回，不重复消耗库存
         String idempotentKey = props.idempotentKey(requestId);
@@ -418,10 +418,8 @@ public class SeckillServiceImpl implements ISeckillService {
 
             if (pending == 0 && consecutive >= props.getReconcileConfirmTimes()) {
                 // 没有任何在途消息却持续不等，说明有预扣泄漏；以数据库为准修正副本
-                stockReplica.forceSync(id, activity.getStockRemain());
+                forceSyncWithLock(id, activity.getStockRemain());
                 mismatchCounter.remove(id);
-                log.warn("【对账补偿】activity={} 副本已对齐到数据库 remain={}",
-                        id, activity.getStockRemain());
             }
         }
     }
@@ -471,20 +469,36 @@ public class SeckillServiceImpl implements ISeckillService {
     // ---------------------------------------------------------------- 内部方法
 
     private void acquireRate(String key, int limit) {
-        long nowMillis = System.currentTimeMillis();
-        Long allowed;
-        try {
-            allowed = redis.execute(RATE_LIMIT_SCRIPT,
-                    Collections.singletonList(key),
-                    String.valueOf(nowMillis), "1000", String.valueOf(limit),
-                    UUID.randomUUID().toString());
-        } catch (Exception e) {
-            // 限流依赖 Redis：不可用时宁可快速失败，也不放洪水进数据库
-            log.error("限流脚本执行失败 key={}", key, e);
-            throw BusinessException.serviceUnavailable("服务繁忙，请稍后重试");
-        }
-        if (allowed == null || allowed == 0L) {
+        // 具体算法由 SeckillRateLimiter 的实现决定（滑动窗口 or 令牌桶）
+        if (!rateLimiter.tryAcquire(key, limit, 1L)) {
             throw BusinessException.tooManyRequests("操作过于频繁，请稍后重试");
+        }
+    }
+
+    /**
+     * 强制对齐副本前先拿分布式锁。
+     *
+     * 多实例部署时对账任务会同时运行，不加锁可能出现两个实例同时补偿，
+     * 把副本来回改写。RLock 的看门狗机制保证持有期间锁不会意外过期。
+     */
+    private void forceSyncWithLock(Long activityId, int dbRemain) {
+        org.redisson.api.RLock lock = redisson.getLock("yuelian:lock:reconcile:" + activityId);
+        boolean locked = false;
+        try {
+            // 等待 0 秒：拿不到就说明别的实例正在处理，本次直接跳过
+            locked = lock.tryLock(0, 10, java.util.concurrent.TimeUnit.SECONDS);
+            if (!locked) {
+                log.warn("【对账补偿】跳过：另一个实例正在处理 activity={}", activityId);
+                return;
+            }
+            stockReplica.forceSync(activityId, dbRemain);
+            log.warn("【对账补偿】activity={} 副本已对齐到数据库 remain={}", activityId, dbRemain);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (locked) {
+                lock.unlock();
+            }
         }
     }
 
