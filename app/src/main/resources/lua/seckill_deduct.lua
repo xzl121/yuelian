@@ -1,28 +1,36 @@
--- 秒杀库存预扣 + 一人一单，必须原子完成
--- KEYS[1] = 库存 key        yuelian:seckill:stock:{activityId}
--- KEYS[2] = 已购用户 set    yuelian:seckill:buyers:{activityId}
+-- 库存副本预扣 + 一人一单（原子）
+-- KEYS[1] = 库存副本 Hash   yuelian:seckill:stock:{activityId}
+-- KEYS[2] = 已购用户 Set    yuelian:seckill:buyers:{activityId}
 -- ARGV[1] = userId
+-- ARGV[2] = now（毫秒）
 --
 -- 返回：
---   1  抢购成功（库存已减、用户已记录）
---   0  库存不足
---  -1  该用户已购买过
---  -2  活动未预热（库存 key 不存在）
+--   1  预扣成功（remain-1，用户记入已购集合）
+--   0  余量不足
+--  -1  该用户已购
+--  -2  副本未预热
+--
+-- 只改 remain，不改 sold：sold 表示「已确认落库」的数量，
+-- 预扣阶段订单尚未落库，因此不计入。恒等式：total = remain + sold + 在途。
 
-local stock = tonumber(redis.call('GET', KEYS[1]))
-if stock == nil then
+if redis.call('EXISTS', KEYS[1]) == 0 then
     return -2
 end
 
--- 先判重再判库存：已购用户重复请求不应消耗库存，也不应看到「库存不足」
+-- 先判重再判余量：已购用户重复请求不应消耗余量，也不应看到「已抢完」
 if redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1 then
     return -1
 end
 
-if stock <= 0 then
+local remain = tonumber(redis.call('HGET', KEYS[1], 'remain'))
+if remain == nil then
+    return -2
+end
+if remain <= 0 then
     return 0
 end
 
-redis.call('DECR', KEYS[1])
+redis.call('HINCRBY', KEYS[1], 'remain', -1)
+redis.call('HSET', KEYS[1], 'updatedAt', ARGV[2])
 redis.call('SADD', KEYS[2], ARGV[1])
 return 1

@@ -38,8 +38,23 @@ public class SeckillProperties {
     /** 处理中队列：消息被取走但尚未确认 */
     private String processingKey = "yuelian:queue:seckill:processing";
 
+    /** 延迟重试队列（ZSET，score = 下次可执行的时间戳毫秒） */
+    private String retryKey = "yuelian:queue:seckill:retry";
+
+    /** 死信队列：重试耗尽的消息移到这里，保留现场等待人工处理 */
+    private String deadLetterKey = "yuelian:queue:seckill:dlq";
+
     /** 消息在处理中队列的容忍时长（秒），超过则判定消费者已崩溃并重新入队 */
     private long processingTimeoutSeconds = 60L;
+
+    /** 每次失败重试的固定退避（秒） */
+    private long retryDelaySeconds = 5L;
+
+    /**
+     * 副本与数据库连续不一致多少次后才允许强制对齐。
+     * 只出现一次不一致可能是瞬时状态（消息在途），连续出现才说明有泄漏。
+     */
+    private int reconcileConfirmTimes = 2;
 
     /** 保留给 Stream 版实现的配置项，切换实现时可直接启用 */
     private String streamKey = "yuelian:stream:seckill";
@@ -99,5 +114,13 @@ public class SeckillProperties {
 
     public String processingKey() {
         return processingKey;
+    }
+
+    public String retryKey() {
+        return retryKey;
+    }
+
+    public String deadLetterKey() {
+        return deadLetterKey;
     }
 }

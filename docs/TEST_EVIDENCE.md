@@ -204,3 +204,42 @@ redis_version:3.0.504
 | 页面端到端点击流程 | 页面已写好，后端接口已验证，但未用浏览器逐帧回归 |
 | 深分页性能 | 使用 `LIMIT/OFFSET`，未做大数据量下的执行计划对比 |
 | 高并发吞吐 | 未测 QPS，不声称任何性能数字 |
+
+## 11. 秒杀升级：库存副本 + 失败重试 + 死信（18/18）
+
+在第 8 节的基础上，库存副本由 String 升级为带账本语义的 Hash，并补齐失败重试与死信。
+
+### 验收（`scripts/verify-seckill.py`）
+
+```
+PASS  抢券返回 201 且状态 PENDING
+PASS  重放不重复消耗库存                 | 副本 remain=99
+PASS  库存副本是 Hash 结构               | type=hash
+PASS  副本内部恒等式 total = remain + sold | total=100 remain=99 sold=1
+PASS  并发成功数等于库存                 | 201=10
+PASS  其余请求明确为冲突                 | 409=20
+PASS  没有意外异常                       | []
+PASS  数据库账本自洽                     | total=10 remain=0 成功订单=10
+PASS  每单都发出了一张券                 | 券=10 订单=10
+合计 18 项，通过 18 项，失败 0 项
+```
+
+### 失败重试与死信回滚（手工验证）
+
+注入一条必然失败的消息（`orderId` 非数字），观察完整生命周期：
+
+```
+1) 用户 2001 正常抢券后：remain=99  buyers=1
+2) 注入坏消息 → 处理失败 → 延迟重试队列 ZSET=1
+   消息内容含 {"retry":"1","lastError":"java.lang.NumberFormatException..."}
+3) 重试耗尽（retry=4 > maxRetry=3）→ 死信队列=1
+4) 库存副本：remain 99 → 100（配额已归还）
+   已购集合：1 → 0（用户 2001 被移除，可重新参与）
+```
+
+四步分别证明：失败不静默丢弃、延迟重试生效、重试有上限、死信时回滚对称。
+
+### 踩到的 Redis 3.0 限制
+
+`HSET key f1 v1 f2 v2`（多字段）是 Redis 4.0 才支持的，3.0 会报
+`ERR wrong number of arguments for 'hset' command`。预热脚本因此改用 `HMSET`。

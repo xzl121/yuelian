@@ -6,6 +6,7 @@ import com.hmdp.config.SeckillProperties;
 import com.hmdp.dto.SeckillActivityView;
 import com.hmdp.dto.SeckillOrderView;
 import com.hmdp.dto.SeckillSubmitResponse;
+import com.hmdp.dto.StockSnapshot;
 import com.hmdp.entity.SeckillActivity;
 import com.hmdp.entity.SeckillOrder;
 import com.hmdp.entity.UserCoupon;
@@ -14,6 +15,7 @@ import com.hmdp.mapper.SeckillActivityMapper;
 import com.hmdp.mapper.SeckillOrderMapper;
 import com.hmdp.mapper.UserCouponMapper;
 import com.hmdp.service.ISeckillService;
+import com.hmdp.service.SeckillStockReplica;
 import com.hmdp.utils.RedisIdWorker;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -45,16 +47,19 @@ public class SeckillServiceImpl implements ISeckillService {
 
     private static final String ACTIVITY_PREHEATED = "PREHEATED";
 
-    /** 用户券有效期（演示用 30 天） */
+    /** 演示用：用户券有效期 */
     private static final int COUPON_VALID_DAYS = 30;
 
-    private static final DefaultRedisScript<Long> DEDUCT_SCRIPT = new DefaultRedisScript<>();
+    /**
+     * 记录每个活动「副本与数据库不一致」的连续次数。
+     * 只有连续多次不一致、且确认没有在途消息时才允许强制对齐，避免瞬时误判。
+     */
+    private final java.util.concurrent.ConcurrentHashMap<Long, Integer> mismatchCounter =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private static final DefaultRedisScript<Long> RATE_LIMIT_SCRIPT = new DefaultRedisScript<>();
 
     static {
-        DEDUCT_SCRIPT.setLocation(new ClassPathResource("lua/seckill_deduct.lua"));
-        DEDUCT_SCRIPT.setResultType(Long.class);
-
         RATE_LIMIT_SCRIPT.setLocation(new ClassPathResource("lua/rate_limit.lua"));
         RATE_LIMIT_SCRIPT.setResultType(Long.class);
     }
@@ -63,6 +68,7 @@ public class SeckillServiceImpl implements ISeckillService {
     private final SeckillOrderMapper orderMapper;
     private final UserCouponMapper userCouponMapper;
     private final StringRedisTemplate redis;
+    private final SeckillStockReplica stockReplica;
     private final RedisIdWorker idWorker;
     private final SeckillProperties props;
     private final Clock clock;
@@ -71,6 +77,7 @@ public class SeckillServiceImpl implements ISeckillService {
                               SeckillOrderMapper orderMapper,
                               UserCouponMapper userCouponMapper,
                               StringRedisTemplate redis,
+                              SeckillStockReplica stockReplica,
                               RedisIdWorker idWorker,
                               SeckillProperties props,
                               Clock clock) {
@@ -78,6 +85,7 @@ public class SeckillServiceImpl implements ISeckillService {
         this.orderMapper = orderMapper;
         this.userCouponMapper = userCouponMapper;
         this.redis = redis;
+        this.stockReplica = stockReplica;
         this.idWorker = idWorker;
         this.props = props;
         this.clock = clock;
@@ -107,9 +115,8 @@ public class SeckillServiceImpl implements ISeckillService {
     }
 
     /**
-     * 库存写入 Redis 用 setIfAbsent：重启后不会用数据库的旧值覆盖 Redis 已扣减的库存。
-     * 只有当 Redis 数据确实丢失（key 不存在）时才重新灌入，此时一人一单记录也一并失效，
-     * 由数据库唯一键兜底。
+     * 库存副本写入用 Lua 的 TYPE 判断：副本已是 Hash 就绝不覆盖。
+     * 重启后如果用数据库的旧值覆盖 Redis 已扣减的余量，会出现「Redis 比数据库多卖」。
      */
     @Override
     public boolean preheat(Long activityId) {
@@ -117,9 +124,9 @@ public class SeckillServiceImpl implements ISeckillService {
         if (activity == null) {
             throw BusinessException.notFound("活动不存在");
         }
-        Boolean created = redis.opsForValue()
-                .setIfAbsent(props.stockKey(activityId), String.valueOf(activity.getStockRemain()));
-        if (!Boolean.TRUE.equals(created)) {
+        boolean firstTime = stockReplica.init(activityId,
+                activity.getStockTotal(), activity.getStockRemain());
+        if (!firstTime) {
             return false;
         }
         activityMapper.markStatus(activityId, ACTIVITY_PREHEATED, LocalDateTime.now(clock));
@@ -167,13 +174,8 @@ public class SeckillServiceImpl implements ISeckillService {
             throw BusinessException.conflict("活动已结束");
         }
 
-        // 4. Lua 原子扣减 + 一人一单
-        Long result = redis.execute(DEDUCT_SCRIPT,
-                Arrays.asList(props.stockKey(activityId), props.buyerKey(activityId)),
-                String.valueOf(userId));
-        if (result == null) {
-            throw BusinessException.serviceUnavailable("秒杀服务繁忙，请重试");
-        }
+        // 4. 库存副本原子预扣 + 一人一单（同步阶段唯一的库存写操作）
+        long result = stockReplica.deduct(activityId, userId);
         if (result == -2L) {
             throw BusinessException.serviceUnavailable("活动库存未就绪");
         }
@@ -212,6 +214,14 @@ public class SeckillServiceImpl implements ISeckillService {
         return response;
     }
 
+    @Override
+    public void rollbackQuota(Long activityId, Long userId) {
+        if (activityId == null || userId == null) {
+            return;
+        }
+        releaseRedisQuota(activityId, userId);
+    }
+
     // ---------------------------------------------------------------- 查询
 
     @Override
@@ -238,12 +248,13 @@ public class SeckillServiceImpl implements ISeckillService {
     @Override
     public SeckillActivityView activityDetail(Long activityId) {
         SeckillActivity activity = loadActivity(activityId);
-        Long redisStock = null;
+        StockSnapshot snapshot;
         try {
-            String raw = redis.opsForValue().get(props.stockKey(activityId));
-            redisStock = raw == null ? null : Long.parseLong(raw);
+            snapshot = stockReplica.snapshot(activityId);
         } catch (Exception e) {
-            log.warn("读取 Redis 库存失败 activity={}", activityId, e);
+            log.warn("读取库存副本失败 activity={}", activityId, e);
+            snapshot = new StockSnapshot();
+            snapshot.setPresent(false);
         }
 
         SeckillActivityView view = new SeckillActivityView();
@@ -252,7 +263,8 @@ public class SeckillServiceImpl implements ISeckillService {
         view.setTitle(activity.getTitle());
         view.setStockTotal(activity.getStockTotal());
         view.setDbStockRemain(activity.getStockRemain());
-        view.setRedisStock(redisStock);
+        view.setRedisStock(snapshot.isPresent() && snapshot.getRemain() != null
+                ? snapshot.getRemain().longValue() : null);
         view.setPerUserLimit(activity.getPerUserLimit());
         view.setBeginAt(activity.getBeginAt());
         view.setEndAt(activity.getEndAt());
@@ -260,7 +272,8 @@ public class SeckillServiceImpl implements ISeckillService {
 
         LocalDateTime now = LocalDateTime.now(clock);
         boolean inWindow = !now.isBefore(activity.getBeginAt()) && now.isBefore(activity.getEndAt());
-        view.setSelling(inWindow && (redisStock == null || redisStock > 0));
+        view.setSelling(inWindow && (!snapshot.isPresent()
+                || snapshot.getRemain() == null || snapshot.getRemain() > 0));
         return view;
     }
 
@@ -330,42 +343,128 @@ public class SeckillServiceImpl implements ISeckillService {
         coupon.setUpdatedAt(now);
         userCouponMapper.insert(coupon);
 
-        // 4. 同步幂等快照为最终状态，客户端轮询立刻可见
+        // 4. 副本确认：sold+1（remain 已在预扣阶段减过，这里不动）
+        stockReplica.confirm(activityId);
+
+        // 5. 同步幂等快照为最终状态，客户端轮询立刻可见
         saveIdempotent(requestId, userId, activityId, orderId, STATUS_SUCCESS, "抢购成功");
     }
 
     // ---------------------------------------------------------------- 对账
 
+    /**
+     * 三层对账。
+     *
+     * 第一层  数据库自洽：stock_total - 有效订单 == stock_remain
+     *         不平说明订单与库存不在同一事务里，属于严重缺陷，只告警。
+     *
+     * 第二层  副本自洽：total == remain + sold + 在途消息数
+     *         在途数按 activityId 精确统计（待处理 + 处理中 + 延迟重试）。
+     *
+     * 第三层  副本对齐：remain + 在途 == 数据库 stock_remain
+     *         不等先告警；只有在「该活动无在途消息」且「连续多次不一致」时才
+     *         以数据库为准强制对齐，避免把瞬时状态当成泄漏修掉。
+     */
     @Override
     public void reconcileAll() {
         LocalDateTime now = LocalDateTime.now(clock);
         List<SeckillActivity> activities = activityMapper.selectPreheatable(now);
+        Map<Long, Long> inFlight = countInFlightByActivity();
+
         for (SeckillActivity activity : activities) {
             Long id = activity.getId();
+            long pending = inFlight.getOrDefault(id, 0L);
+
+            // ---- 第一层：数据库账本自洽 ----
             int effective = orderMapper.countEffective(id);
-            int expectedRemain = activity.getStockTotal() - effective;
-
-            if (activity.getStockRemain() != expectedRemain) {
-                // 数据库账本内部不平：必须告警，说明有订单与库存不在同一事务里
+            int expectedDbRemain = activity.getStockTotal() - effective;
+            if (activity.getStockRemain() != expectedDbRemain) {
                 log.error("【对账异常】数据库账本不平 activity={} stockTotal={} stockRemain={} 有效订单={} 期望剩余={}",
-                        id, activity.getStockTotal(), activity.getStockRemain(), effective, expectedRemain);
+                        id, activity.getStockTotal(), activity.getStockRemain(), effective, expectedDbRemain);
             }
 
-            Long redisStock = null;
+            // ---- 第二层：副本内部自洽 ----
+            StockSnapshot snapshot;
             try {
-                String raw = redis.opsForValue().get(props.stockKey(id));
-                redisStock = raw == null ? null : Long.parseLong(raw);
+                snapshot = stockReplica.snapshot(id);
             } catch (Exception e) {
-                log.warn("对账时读取 Redis 失败 activity={}", id, e);
+                log.warn("对账读取副本失败 activity={}", id, e);
+                continue;
+            }
+            if (!snapshot.isPresent()) {
+                log.warn("【对账差异】活动 {} 未预热副本", id);
+                continue;
             }
 
-            if (redisStock != null && redisStock.longValue() != activity.getStockRemain().longValue()) {
-                // Redis 与数据库短暂不一致是正常的（消息在途）；
-                // 若长期差异且无在途消息，说明预扣没有补偿回来
-                log.warn("【对账差异】activity={} redisStock={} dbStock={} 差值={}",
-                        id, redisStock, activity.getStockRemain(),
-                        redisStock - activity.getStockRemain().longValue());
+            int total = snapshot.getTotal() == null ? 0 : snapshot.getTotal();
+            int remain = snapshot.getRemain() == null ? 0 : snapshot.getRemain();
+            int sold = snapshot.getSold() == null ? 0 : snapshot.getSold();
+
+            if (total != remain + sold + pending) {
+                log.error("【对账异常】副本内部不平 activity={} total={} remain={} sold={} 在途={}",
+                        id, total, remain, sold, pending);
             }
+
+            // ---- 第三层：副本与数据库对齐 ----
+            long expectedReplicaRemain = activity.getStockRemain() - pending;
+            if (remain == expectedReplicaRemain) {
+                mismatchCounter.remove(id);
+                continue;
+            }
+
+            int consecutive = mismatchCounter.merge(id, 1, Integer::sum);
+            log.warn("【对账差异】activity={} 副本remain={} 期望={} 在途={} 连续不一致{}次",
+                    id, remain, expectedReplicaRemain, pending, consecutive);
+
+            if (pending == 0 && consecutive >= props.getReconcileConfirmTimes()) {
+                // 没有任何在途消息却持续不等，说明有预扣泄漏；以数据库为准修正副本
+                stockReplica.forceSync(id, activity.getStockRemain());
+                mismatchCounter.remove(id);
+                log.warn("【对账补偿】activity={} 副本已对齐到数据库 remain={}",
+                        id, activity.getStockRemain());
+            }
+        }
+    }
+
+    /**
+     * 按活动统计在途消息数（待处理 + 处理中 + 延迟重试）。
+     * 队列通常很短，直接全量扫描换取精确度，比在消息里维护计数更可靠。
+     */
+    private Map<Long, Long> countInFlightByActivity() {
+        Map<Long, Long> result = new HashMap<>();
+        try {
+            List<String> queue = redis.opsForList().range(props.queueKey(), 0, -1);
+            if (queue != null) {
+                for (String payload : queue) {
+                    accumulate(result, payload);
+                }
+            }
+            List<String> processing = redis.opsForList().range(props.processingKey(), 0, -1);
+            if (processing != null) {
+                for (String payload : processing) {
+                    accumulate(result, payload);
+                }
+            }
+            java.util.Set<String> retry = redis.opsForZSet().range(props.retryKey(), 0, -1);
+            if (retry != null) {
+                for (String payload : retry) {
+                    accumulate(result, payload);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("统计在途消息失败", e);
+        }
+        return result;
+    }
+
+    private void accumulate(Map<Long, Long> counter, String payload) {
+        try {
+            Long activityId = JSONUtil.parseObj(payload).getLong("activityId");
+            if (activityId != null) {
+                counter.merge(activityId, 1L, Long::sum);
+            }
+        } catch (Exception e) {
+            // 格式损坏的消息无法归类，忽略；它会在消费者侧进入死信流程
         }
     }
 
@@ -438,15 +537,14 @@ public class SeckillServiceImpl implements ISeckillService {
     }
 
     /**
-     * 把 Redis 预扣的配额还回去：库存 +1、从已购集合移除。
-     * 这两步与扣减时顺序相反，且必须成对出现，否则用户下次会被判「已购买」。
+     * 把库存副本预扣的配额还回去。
+     * 回滚脚本用 SREM 的返回值做幂等闸门：重复回滚不会把库存虚增。
      */
     private void releaseRedisQuota(Long activityId, Long userId) {
         try {
-            redis.opsForValue().increment(props.stockKey(activityId));
-            redis.opsForSet().remove(props.buyerKey(activityId), String.valueOf(userId));
+            stockReplica.rollback(activityId, userId);
         } catch (Exception e) {
-            log.error("回滚 Redis 配额失败 activity={} user={}", activityId, userId, e);
+            log.error("回滚库存副本失败 activity={} user={}", activityId, userId, e);
         }
     }
 

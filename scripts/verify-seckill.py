@@ -161,8 +161,19 @@ check("相同 requestId 重放返回同一订单",
       "HTTP %s orderId=%s（应与 %s 相同）" % (status, data2.get("orderId"), order_id))
 
 stock_key = "yuelian:seckill:stock:%d" % ACTIVITY_NORMAL
-stock_after_replay = redis_cli("GET", stock_key)
-check("重放不重复消耗库存", stock_after_replay == "99", "Redis 库存=%s（应为 99）" % stock_after_replay)
+# 库存副本是 Hash：可抢余量在 remain 字段
+stock_after_replay = redis_cli("HGET", stock_key, "remain")
+check("重放不重复消耗库存", stock_after_replay == "99", "副本 remain=%s（应为 99）" % stock_after_replay)
+
+# 副本结构与内部恒等式
+replica_type = redis_cli("TYPE", stock_key)
+total = redis_cli("HGET", stock_key, "total")
+sold = redis_cli("HGET", stock_key, "sold")
+check("库存副本是 Hash 结构", replica_type == "hash", "type=%s" % replica_type)
+# 此时那笔订单已落库并 confirm（在途为 0），恒等式退化为 total = remain + sold
+check("副本内部恒等式 total = remain + sold（无在途消息）",
+      int(total) == int(stock_after_replay) + int(sold),
+      "total=%s remain=%s sold=%s" % (total, stock_after_replay, sold))
 
 # 4. 一人一单：换 requestId 再抢
 status, payload = call("POST", "/seckill/%d/orders" % ACTIVITY_NORMAL,

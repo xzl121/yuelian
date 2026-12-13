@@ -145,6 +145,41 @@ java -jar app/target/hm-dianping-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev
 
 配置集中在 `application.yaml` 的 `seckill` 段（开关、QPS、队列 key、确认超时）。
 
+### 库存副本
+
+```text
+yuelian:seckill:stock:{activityId}   Hash
+├── total      总库存（预热写入，之后不变）
+├── remain     可抢余量（预扣 -1，回滚 +1）
+├── sold       已确认落库的订单数
+└── updatedAt  最后变更时间
+
+yuelian:seckill:buyers:{activityId}  Set   已购用户
+```
+
+恒等式 `total = remain + sold + 在途消息数`，对账时用它判断副本是多了还是少了。
+`remain` 只由预扣/回滚脚本修改，`sold` 只在订单真正落库后加一。
+
+预热用 Lua 的 `TYPE` 判断：**副本已是 Hash 就绝不覆盖**，
+否则重启会把已扣减的余量改回数据库的旧值，直接造成超卖。
+
+### 失败重试与死信
+
+```text
+处理中 processing
+  ├─ 成功 → LREM 确认
+  ├─ 失败且 retry <= maxRetry → 原子转移进延迟重试队列（ZSET，score = 下次可执行时间）
+  │                            → 到期后原子转移回待处理队列
+  ├─ 失败且 retry >  maxRetry → 原子转移进死信队列 + 回滚库存副本配额
+  └─ 超时未确认（消费者崩溃）→ 重新入队（至少一次投递）
+```
+
+队列之间的转移全部用 Lua 原子完成（先 `LREM`/`ZREM` 成功才写入目标），
+进程在两步之间崩溃不会丢消息。死信时必须回滚副本配额——
+消息永远不会成功，不能让它永久占着一个名额。
+
+完整设计见 [docs/SECKILL_DESIGN.md](docs/SECKILL_DESIGN.md)。
+
 ## 数据模型
 
 ```text
