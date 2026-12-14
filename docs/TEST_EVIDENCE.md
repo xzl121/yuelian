@@ -371,3 +371,54 @@ Redis yuelian:seckill:event:count = 1
 第一次验证时事件计数为 0，我一度怀疑事务消息没生效。
 实际原因是**测试手机号之前已抢过**，一人一单返回 409，根本没产生新订单 —— 自然没有事件。
 换新手机号后立刻正常。**验证失败时先确认「业务动作本身是否真的发生了」**。
+
+## 14. Kafka 埋点 + Elasticsearch 搜索验证（阶段 4/5）
+
+环境：`apache/kafka:3.7.0`（KRaft，9092）、`elasticsearch:7.17.20`（单节点，9200）。
+应用同时开启三个开关启动：
+
+```
+--seckill.rocketmq.enabled=true --seckill.kafka.enabled=true --seckill.elasticsearch.enabled=true
+```
+
+### 一次跑完三条旁路（`scripts/verify-middleware.py`，7/7）
+
+```
+基线：RocketMQ 事件=1  Kafka 埋点=0
+
+PASS  登录成功
+PASS  抢券被受理                  | 201 orderId=671078100150255628
+PASS  RocketMQ 事务消息已消费      | 事件计数 1 → 2
+PASS  事件内容含 orderId           | {"orderId":671078100150255628,"eventType":"ORDER_COMPLETED",...}
+PASS  Kafka 埋点已消费             | 埋点计数 0 → 1
+PASS  ES 搜索返回结果              | HTTP 200 命中 1 条
+PASS  ES 索引重建接口可用          | HTTP 200, 已重建 2 条场馆索引
+
+合计 7 项，通过 7 项，失败 0 项
+```
+
+一次抢券同时驱动三条旁路：事务消息（强一致通知）、Kafka 埋点（高吞吐数据流）、
+ES 搜索（独立查询路径），互不干扰，也都不影响主流程（主流程的 18/18 仍未受影响）。
+
+### 两个启动期的坑
+
+1. **Kafka 镜像默认是 ZooKeeper 模式**
+   `apache/kafka:3.7.0` 直接 `docker run` 会报
+   `Missing required configuration 'zookeeper.connect'`。
+   必须显式声明 KRaft 角色：
+   ```
+   KAFKA_PROCESS_ROLES=broker,controller
+   KAFKA_CONTROLLER_QUORUM_VOTERS=1@127.0.0.1:9093
+   KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093
+   KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER
+   ```
+
+2. **ES 单节点必须关安全**
+   `discovery.type=single-node` + `xpack.security.enabled=false`，
+   否则 9200 会要求认证、Spring Data ES 连不上。
+
+### 镜像拉取的实际情况（供参考）
+
+Docker Hub 对国内很慢，昨晚拉 RocketMQ/Kafka 都超过 30 分钟；
+今天重拉 Kafka 只用了 **24 秒**、ES 也一样快 —— 因为昨晚中断的拉取**层缓存已经落盘**，
+今天只是合成镜像。所以「中断不等于白拉」。

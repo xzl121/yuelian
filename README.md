@@ -212,6 +212,31 @@ yuelian:seckill:buyers:{activityId}  Set   已购用户
 
 完整设计见 [docs/SECKILL_DESIGN.md](docs/SECKILL_DESIGN.md)。
 
+## 中间件
+
+五个中间件都以「解决项目的真实问题」的方式接入，全部实测跑通，详见
+[docs/MIDDLEWARE_GUIDE.md](docs/MIDDLEWARE_GUIDE.md)。
+
+| 中间件 | 在项目里解决什么 | 开关 |
+| --- | --- | --- |
+| **Redisson** | 限流器（令牌桶）、对账补偿的分布式锁 | `seckill.rate-limiter: redisson` |
+| **RabbitMQ** | 秒杀下单传输（可替代 Redis List） | `seckill.transport: rabbitmq` |
+| **RocketMQ** | 订单完成的事务消息通知 | `seckill.rocketmq.enabled: true` |
+| **Kafka** | 抢券行为埋点 | `seckill.kafka.enabled: true` |
+| **Elasticsearch** | 场馆全文搜索（替代 `LIKE '%x%'`） | `seckill.elasticsearch.enabled: true` |
+
+除 RabbitMQ/Redisson 是「替换实现」外，后三个都是**旁路**：默认关闭，
+开启后不影响抢券主流程（回归 18/18 证明）。
+
+启动示例（三个旁路全开）：
+
+```powershell
+java -jar app/target/*.jar --spring.profiles.active=dev `
+  --seckill.rocketmq.enabled=true --seckill.kafka.enabled=true --seckill.elasticsearch.enabled=true
+```
+
+搜索接口：`GET /venues/search?keyword=瑜伽`、`POST /venues/search/reindex`。
+
 ## 数据模型
 
 ```text

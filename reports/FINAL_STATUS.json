@@ -1,12 +1,14 @@
 {
-  "state": "partial",
-  "completed_at": "2026-12-13T23:46:08+08:00",
+  "state": "completed",
+  "completed_at": "2026-12-14T10:06:11+08:00",
   "report": "reports/FINAL_REPORT.md",
   "verified": {
     "scripts_total": 68,
     "scripts_passed": 68,
     "junit_total": 1,
     "junit_passed": 1,
+    "middleware_checks_total": 7,
+    "middleware_checks_passed": 7,
     "transports": [
       "redis-list (18/18)",
       "rabbitmq (18/18)"
@@ -15,15 +17,14 @@
       "lua-sliding-window (18/18)",
       "redisson-token-bucket (429 生效)"
     ],
-    "detail": "docs/TEST_EVIDENCE.md",
-    "rocketmq": "事务消息端到端（事件计数 1，topic + 消费组均创建）"
+    "middleware": {
+      "rocketmq": "事务消息端到端（事件计数 1→2，topic/消费组自动创建）",
+      "kafka": "埋点端到端（计数 0→1，KRaft 单节点）",
+      "elasticsearch": "搜索 + 索引重建（命中 1 条 / 重建 2 条）"
+    },
+    "detail": "docs/TEST_EVIDENCE.md"
   },
-  "coded_not_verified": [
-    "Kafka 埋点（阶段 4）：代码完成，apache/kafka 镜像未拉完，未实跑",
-    "Elasticsearch 搜索（阶段 5）：代码完成，ES 镜像未拉完，未实跑"
-  ],
-  "remaining": [
-    "Kafka / Elasticsearch 镜像拉完后，用 scripts/verify-middleware.py 验证这两条旁路",
+  "optional_not_verified": [
     "页面端到端浏览器回归（单页已写完，接口全部验证，浏览器点击流程未逐帧验证）",
     "认证 Redis 断连返回 503 的真实故障验证",
     "深分页在大数据量下的执行计划对比"

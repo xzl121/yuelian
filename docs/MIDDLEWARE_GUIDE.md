@@ -5,15 +5,20 @@
 
 ## 一、路线总览
 
-| 阶段 | 中间件 | 在本项目解决什么 | 核心学习点 | 前置条件 |
+| 阶段 | 中间件 | 在本项目解决什么 | 核心学习点 | 状态 |
 | --- | --- | --- | --- | --- |
-| **1 ✅ 已落地** | **Redisson** | 限流器、分布式锁 | 手写 Lua vs 客户端封装；令牌桶 vs 滑动窗口；看门狗续期 | 无（纯 Java 库） |
-| **2 ✅ 已落地** | **RabbitMQ** | 秒杀异步下单（与 Redis List 可切换） | Exchange/Queue/Binding、手动 ACK、TTL+DLX 延迟重试、死信 | Docker（已跑通） |
-| 3 | RocketMQ | 事务消息（下单 + 扣库存最终一致） | 半消息、事务回查、顺序消息 | Docker |
-| 4 | Kafka | 行为埋点（浏览、点击、抢券） | 分区、消费者组、offset、重平衡 | Docker |
-| 5 | Elasticsearch | 场馆 / 订单搜索 | 倒排索引、分词、聚合 | Docker |
+| **1** | **Redisson** | 限流器、分布式锁 | 手写 Lua vs 客户端封装；令牌桶 vs 滑动窗口；看门狗续期 | ✅ 已落地并验证 |
+| **2** | **RabbitMQ** | 秒杀异步下单（与 Redis List 可切换） | Exchange/Queue/Binding、手动 ACK、TTL+DLX 延迟重试、死信 | ✅ 已落地并验证（18/18） |
+| **3** | **RocketMQ** | 订单完成后的事务消息通知 | 半消息、本地事务、事务回查、`brokerIP1` | ✅ 已落地并验证（事件 1→2） |
+| **4** | **Kafka** | 抢券行为埋点 | 分区键、消费者组、offset、KRaft 模式 | ✅ 已落地并验证（埋点 0→1） |
+| **5** | **Elasticsearch** | 场馆全文搜索 | 倒排索引、分词、multiMatch、索引同步 | ✅ 已落地并验证（命中/重建） |
 
-**环境现状**：`redis 3.0.504`（无 Stream）、Docker CLI 已装但引擎未启动。
+**环境现状**：`redis 3.0.504`（无 Stream）；Docker 已装并能运行
+（RabbitMQ 5672/15672、RocketMQ 9876/10911、Kafka 9092、ES 9200 均已实测跑通）。
+
+五个阶段全部落地，验证结果见 `docs/TEST_EVIDENCE.md` 第 12～14 节。
+注意本机 `wsl.exe` 偶尔会被安全策略拦截，导致 Docker Desktop 起不来——
+此时需要放行 `wsl.exe` 或手动启动 Docker Desktop。
 阶段 1 不需要额外服务，所以先落地；阶段 2 起需要先启动 Docker Desktop。
 
 ## 二、同一问题的不同解法（最值得学的部分）
