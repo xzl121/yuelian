@@ -129,22 +129,30 @@
 
   .checkin-tip { color: var(--sub); font-size: 12px; margin: 0 0 8px; }
 
-  .log-wrap { margin-top: 18px; }
-  .log-head {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 10px 14px; background: #101820; color: #c9d4e0;
-    border-radius: var(--radius) var(--radius) 0 0; cursor: pointer; font-size: 12.5px;
+  .tabs { display: flex; gap: 6px; margin: 14px 0 2px; }
+  .tab {
+    flex: 1; padding: 8px 10px; font-size: 12.5px; cursor: pointer;
+    background: #f2f5f9; color: var(--sub);
+    border: 1px solid var(--line); border-radius: 8px;
   }
-  .log {
-    background: #0d141b; color: #cfd8e3; padding: 10px 14px;
-    border-radius: 0 0 var(--radius) var(--radius);
-    font: 12px/1.75 ui-monospace, Consolas, monospace;
-    max-height: 240px; overflow: auto;
+  .tab.active { background: var(--brand); color: #fff; border-color: var(--brand); }
+
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; margin: 6px 0 4px; }
+  .stat {
+    background: #f7f9fc; border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 8px; text-align: center;
   }
-  .log .ok { color: #7fd18b; }
-  .log .err { color: #f08a86; }
-  .log .warn { color: #e8b463; }
-  .log .info { color: #9fb3c8; }
+  .stat b { display: block; font-size: 22px; line-height: 1.3; color: var(--brand); }
+  .stat span { font-size: 12px; color: var(--sub); }
+  @media (max-width: 640px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+
+  .sub-title { font-size: 13px; color: var(--brand); margin: 18px 0 8px; }
+  .sub-title small { font-weight: 400; color: var(--sub); margin-left: 6px; }
+
+  .table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .table th, .table td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+  .table th { color: var(--sub); font-weight: 600; background: #f7f9fc; }
+  .table tr:last-child td { border-bottom: none; }
 
   .toast {
     position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
@@ -178,15 +186,32 @@
       <section class="card">
         <h2>登录<small>演示环境</small></h2>
         <p class="hint">登录后才能查看场馆场次、预约记录与核销入口。未登录时页面不请求、不渲染任何业务数据。</p>
-        <label>手机号</label>
-        <input v-model="loginForm.phone" maxlength="11" placeholder="11 位手机号" @keyup.enter="sendCode">
-        <div class="row">
-          <div class="field">
-            <label>验证码</label>
-            <input v-model="loginForm.code" maxlength="6" placeholder="点击左侧获取" @keyup.enter="login">
-          </div>
-          <button class="ghost" :disabled="busy.code" @click="sendCode">{{ busy.code ? '获取中…' : '获取验证码' }}</button>
+
+        <div class="tabs">
+          <button :class="['tab', loginMode === 'code' ? 'active' : '']" @click="loginMode = 'code'">验证码登录</button>
+          <button :class="['tab', loginMode === 'password' ? 'active' : '']" @click="loginMode = 'password'">密码登录（管理员）</button>
         </div>
+
+        <label>手机号</label>
+        <input v-model="loginForm.phone" maxlength="11" placeholder="11 位手机号" @keyup.enter="login">
+
+        <template v-if="loginMode === 'code'">
+          <div class="row">
+            <div class="field">
+              <label>验证码</label>
+              <input v-model="loginForm.code" maxlength="6" placeholder="点右侧获取" @keyup.enter="login">
+            </div>
+            <button class="ghost" :disabled="busy.code" @click="sendCode">{{ busy.code ? '获取中…' : '获取验证码' }}</button>
+          </div>
+          <p class="hint" style="margin-top:8px">演示模式下验证码会直接回填，等同免密登录。</p>
+        </template>
+
+        <template v-else>
+          <label>密码</label>
+          <input v-model="loginForm.password" type="password" placeholder="管理员密码" @keyup.enter="login">
+          <p class="hint" style="margin-top:8px">仅已设置密码的账号可用（管理员 / 演示工作人员）。</p>
+        </template>
+
         <button class="block" :disabled="busy.login" @click="login">{{ busy.login ? '登录中…' : '登录' }}</button>
         <p class="err" v-if="loginError">{{ loginError }}</p>
       </section>
@@ -302,19 +327,56 @@
         <p class="err" v-if="checkinHint">{{ checkinHint }}</p>
       </section>
 
+      <!-- 管理面板：仅 ADMIN 可见。服务端 /admin/** 另有 AdminInterceptor 兜底 -->
+      <section class="card wide" v-if="auth.user.role === 'ADMIN'">
+        <h2>系统管理<small>仅管理员可见</small></h2>
+
+        <div class="skeleton" v-if="adminState === 'loading'">加载管理数据…</div>
+        <div class="empty" v-else-if="adminState === 'error'">
+          <strong>管理数据加载失败</strong>确认当前账号角色为 ADMIN
+        </div>
+
+        <template v-else-if="adminState === 'ready'">
+          <div class="stats">
+            <div class="stat"><b>{{ admin.overview.userCountByRole.STUDENT }}</b><span>学生</span></div>
+            <div class="stat"><b>{{ admin.overview.userCountByRole.WORKER }}</b><span>工作人员</span></div>
+            <div class="stat"><b>{{ admin.overview.userCountByRole.ADMIN }}</b><span>管理员</span></div>
+            <div class="stat"><b>{{ admin.overview.seckillActivityCount }}</b><span>秒杀活动</span></div>
+          </div>
+
+          <h3 class="sub-title">秒杀活动 <small>预热会把 DB 库存灌进 Redis 副本</small></h3>
+          <ul class="list">
+            <li v-for="a in admin.activities" :key="a.id">
+              <div class="li-head">
+                <span class="li-title">活动 {{ a.id }}</span>
+                <span class="tag" :class="a.status === 'ACTIVE' ? 'ok' : 'muted'">{{ a.status || '-' }}</span>
+              </div>
+              <div class="meta">
+                库存 {{ a.stockRemain }} / {{ a.stockTotal }} · 窗口 {{ fmt(a.startAt) }} ~ {{ fmt(a.endAt) }}
+              </div>
+              <div class="actions">
+                <button class="accent sm" :disabled="busy.preheat[a.id]" @click="preheat(a.id)">
+                  {{ busy.preheat[a.id] ? '预热中…' : '预热' }}
+                </button>
+              </div>
+            </li>
+          </ul>
+
+          <h3 class="sub-title">用户与角色 <small>最多 100 条，不含密码</small></h3>
+          <table class="table">
+            <thead><tr><th>ID</th><th>手机号</th><th>昵称</th><th>角色</th></tr></thead>
+            <tbody>
+              <tr v-for="u in admin.users" :key="u.id">
+                <td>{{ u.id }}</td><td>{{ u.phone }}</td><td>{{ u.nickName }}</td>
+                <td><span class="tag" :class="u.role === 'ADMIN' ? 'err' : (u.role === 'WORKER' ? 'warn' : 'muted')">{{ u.role }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+      </section>
+
     </div>
 
-    <!-- 请求日志 -->
-    <section class="log-wrap">
-      <div class="log-head" @click="logOpen = !logOpen">
-        <span>请求日志（每一步的真实 HTTP 状态）</span>
-        <span>{{ logOpen ? '收起' : '展开' }}</span>
-      </div>
-      <div class="log" v-show="logOpen">
-        <div v-if="!logs.length" class="info">等待操作…</div>
-        <div v-for="(l, i) in logs" :key="i" :class="l.type">[{{ l.time }}] {{ l.text }}</div>
-      </div>
-    </section>
 
   </main>
 
@@ -336,7 +398,10 @@
       const booting = ref(true);
       const auth = reactive({ user: null });
 
-      const loginForm = reactive({ phone: '13800138000', code: '' });
+      const loginMode = ref('code');           // code | password
+      const loginForm = reactive({ phone: '13800138000', code: '', password: '' });
+      const admin = reactive({ overview: null, users: [], activities: [] });
+      const adminState = ref('idle');
       const loginError = ref('');
 
       const venueId = ref('1001');
@@ -351,20 +416,20 @@
 
       const busy = reactive({
         code: false, login: false, sessions: false, bookings: false,
-        checkin: false, book: {}, cancel: {}, rebook: {}
+        checkin: false, book: {}, cancel: {}, rebook: {}, preheat: {}
       });
 
-      const logs = ref([]);
-      const logOpen = ref(true);
       const toast = reactive({ msg: '', type: '', timer: null });
 
       /* ---------------- 工具 ---------------- */
       function stamp() {
         return new Date().toLocaleTimeString('zh-CN', { hour12: false });
       }
+      // 日志只进控制台：界面不展示任何请求细节（类型/状态码/错误原文）。
+      // 服务端另有完整日志（Logback），排查以服务端为准。
       function log(text, type) {
-        logs.value.unshift({ time: stamp(), text, type: type || 'info' });
-        if (logs.value.length > 80) logs.value.length = 80;
+        const level = type === 'err' ? 'error' : (type === 'warn' ? 'warn' : 'debug');
+        (console[level] || console.log)('[yuelian] ' + text);
       }
       function notify(msg, type) {
         toast.msg = msg;
@@ -452,14 +517,16 @@
 
       async function login() {
         loginError.value = '';
-        if (!/^1[3-9]\d{9}$/.test(loginForm.phone.trim())) { loginError.value = '请输入 11 位手机号'; return; }
-        if (!loginForm.code.trim()) { loginError.value = '请输入验证码'; return; }
+        const phone = loginForm.phone.trim();
+        if (!/^1[3-9]\d{9}$/.test(phone)) { loginError.value = '请输入 11 位手机号'; return; }
+        if (loginMode.value === 'code' && !loginForm.code.trim()) { loginError.value = '请输入验证码'; return; }
+        if (loginMode.value === 'password' && !loginForm.password.trim()) { loginError.value = '请输入密码'; return; }
         busy.login = true;
         try {
-          const r = await api('POST', '/user/login', {
-            phone: loginForm.phone.trim(),
-            code: loginForm.code.trim()
-          });
+          const body = loginMode.value === 'password'
+            ? { phone: phone, password: loginForm.password }
+            : { phone: phone, code: loginForm.code.trim() };
+          const r = await api('POST', '/user/login', body);
           if (!r.ok || !r.data) { loginError.value = r.msg || '登录失败'; return; }
 
           token.value = String(r.data);
@@ -472,6 +539,7 @@
 
           notify('登录成功');
           await Promise.all([loadSessions(), loadBookings()]);
+          if (auth.user && auth.user.role === 'ADMIN') { await loadAdmin(); }
         } finally { busy.login = false; }
       }
 
@@ -611,6 +679,34 @@
         } finally { busy.checkin = false; }
       }
 
+      /* ---------------- 管理员（仅 role=ADMIN 时调用） ---------------- */
+      async function loadAdmin() {
+        adminState.value = 'loading';
+        try {
+          const [ov, us, ac] = await Promise.all([
+            api('GET', '/admin/overview'),
+            api('GET', '/admin/users'),
+            api('GET', '/admin/seckill/activities')
+          ]);
+          if (!ov.ok || !us.ok || !ac.ok) { adminState.value = 'error'; return; }
+          admin.overview = ov.data || null;
+          admin.users = us.data || [];
+          admin.activities = ac.data || [];
+          adminState.value = 'ready';
+        } catch (e) {
+          adminState.value = 'error';
+        }
+      }
+
+      async function preheat(id) {
+        busy.preheat[id] = true;
+        try {
+          const r = await api('POST', '/admin/seckill/activities/' + id + '/preheat');
+          if (r.ok) { notify('已预热活动 ' + id); await loadAdmin(); }
+          else notify(r.msg || '预热失败', 'err');
+        } finally { busy.preheat[id] = false; }
+      }
+
       /* ---------------- 启动：先校验 token，再决定渲染哪一屏 ---------------- */
       onMounted(async function () {
         if (token.value) {
@@ -624,16 +720,18 @@
         booting.value = false;
         if (auth.user) {
           await Promise.all([loadSessions(), loadBookings()]);
+          // 刷新后恢复登录时同样要拉管理数据，否则管理面板是空壳
+          if (auth.user.role === 'ADMIN') { await loadAdmin(); }
         }
       });
 
       return {
-        token, booting, auth, loginForm, loginError, venueId,
+        token, booting, auth, loginForm, loginMode, loginError, venueId,
         sessions, sessionsState, booking, bookingsState, totalPages,
-        checkin, checkinHint, busy, logs, logOpen, toast,
+        checkin, checkinHint, busy, toast, admin, adminState,
         sendCode, login, logout, loadSessions, loadBookings,
         book, cancel, rebook, gotoPage, statusOf, bookingTag, fillCheckin, doCheckin,
-        fmt, pct
+        loadAdmin, preheat, fmt, pct
       };
     }
   }).mount('#app');

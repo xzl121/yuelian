@@ -12,6 +12,7 @@ import com.hmdp.dto.UserDTO;
 import com.hmdp.entity.User;
 import com.hmdp.mapper.UserMapper;
 import com.hmdp.service.IUserService;
+import com.hmdp.utils.PasswordEncoder;
 import com.hmdp.utils.RedisConstants;
 import com.hmdp.utils.RegexUtils;
 import lombok.extern.slf4j.Slf4j;
@@ -72,16 +73,31 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             return Result.fail("手机号格式错误");
         }
 
-        String cacheCode = stringRedisTemplate.opsForValue()
-                .get(RedisConstants.LOGIN_CODE_KEY + phone);
-        String code = loginForm.getCode();
-        if (cacheCode == null || !cacheCode.equals(code)) {
-            return Result.fail("验证码错误");
-        }
+        User user;
+        String password = loginForm.getPassword();
 
-        User user = query().eq("phone", phone).one();
-        if (user == null) {
-            user = createUserWithPhone(phone);
+        if (StrUtil.isNotBlank(password)) {
+            // 密码登录：面向已设置密码的账号（管理员 / 演示工作人员）。
+            // 没有密码的账号（验证码自助注册的学生）一律拒绝，避免空密码绕过。
+            user = query().eq("phone", phone).one();
+            if (user == null || StrUtil.isBlank(user.getPassword())
+                    || !PasswordEncoder.matches(user.getPassword(), password)) {
+                return Result.fail("手机号或密码错误");
+            }
+        } else {
+            // 验证码登录：演示模式，验证码由 /user/code 直接返回
+            String cacheCode = stringRedisTemplate.opsForValue()
+                    .get(RedisConstants.LOGIN_CODE_KEY + phone);
+            String code = loginForm.getCode();
+            if (cacheCode == null || !cacheCode.equals(code)) {
+                return Result.fail("验证码错误");
+            }
+            user = query().eq("phone", phone).one();
+            if (user == null) {
+                user = createUserWithPhone(phone);
+            }
+            // 验证码一次性使用，登录成功后删除
+            stringRedisTemplate.delete(RedisConstants.LOGIN_CODE_KEY + phone);
         }
 
         // token 使用无横线 UUID，与旧数据的 token 形态保持一致
@@ -92,9 +108,6 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
                 JSONUtil.toJsonStr(userDTO),
                 RedisConstants.LOGIN_USER_TTL_SECONDS,
                 TimeUnit.SECONDS);
-
-        // 验证码一次性使用，登录成功后删除
-        stringRedisTemplate.delete(RedisConstants.LOGIN_CODE_KEY + phone);
         return Result.ok(token);
     }
 
