@@ -39,3 +39,8 @@ app/src/main/resources/db/hmdp.sql
 
 # 原素材副本（含真实商户与手机号，不作为公开内容）
 docs/source/
+
+# Python 产物
+__pycache__/
+*.pyc
+*.pyo
