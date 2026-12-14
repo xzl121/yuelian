@@ -7,6 +7,17 @@ spring:
   profiles:
     # 本地连接信息放在 application-dev.yaml（不提交），模板见 application-dev.yaml.example
     active: ${YUELIAN_PROFILE:dev}
+  # 演示页放在 classpath:/static/ 下（与 web/ 目录内容一致），
+  # 打开 http://127.0.0.1:18083/yuelian-demo.html 即为同源访问，
+  # 不必依赖 file://（file:// 下 localStorage 刷新受限、fetch 也受限）。
+  # 保留 file:./web/ 与 file:../web/ 只是为了让「直接改 web/ 目录」也能即时生效，
+  # 打包时以 classpath 里的副本为准。
+  web:
+    resources:
+      static-locations:
+        - classpath:/static/
+        - file:./web/
+        - file:../web/
   datasource:
     driver-class-name: com.mysql.jdbc.Driver
   redis:

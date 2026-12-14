@@ -2,287 +2,642 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>约练 · 场次预约演示</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>约练 · 场次预约</title>
 <style>
   :root {
-    --bg: #f6f7f9; --card: #ffffff; --ink: #1f2933; --sub: #6b7785;
-    --line: #e3e8ee; --brand: #1f3864; --accent: #ed7d31;
-    --ok: #2e7d32; --warn: #b26a00; --err: #c62828;
+    --bg: #f4f6f9; --card: #fff; --ink: #1b2432; --sub: #66717f;
+    --line: #e4e9ef; --brand: #1f3864; --brand-soft: #eaeef6;
+    --accent: #ed7d31; --ok: #2e7d32; --warn: #b26a00; --err: #c62828;
+    --radius: 12px;
   }
   * { box-sizing: border-box; }
+  [v-cloak] { display: none; }
   body {
-    margin: 0; padding: 24px; background: var(--bg); color: var(--ink);
-    font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.65 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
   }
-  h1 { font-size: 20px; margin: 0 0 4px; color: var(--brand); }
-  .lead { color: var(--sub); margin: 0 0 20px; font-size: 13px; }
-  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  .topbar {
+    position: sticky; top: 0; z-index: 20; height: 56px; padding: 0 22px;
+    display: flex; align-items: center; justify-content: space-between;
+    background: rgba(255,255,255,.92); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { font-weight: 700; color: var(--brand); letter-spacing: .02em; }
+  .brand span { font-weight: 400; color: var(--sub); font-size: 13px; margin-left: 6px; }
+  .user-area { display: flex; align-items: center; gap: 10px; }
+  .chip {
+    padding: 4px 10px; border-radius: 999px; background: var(--brand-soft);
+    color: var(--brand); font-size: 12px; font-weight: 600;
+  }
+  .shell { max-width: 1180px; margin: 0 auto; padding: 22px; }
+
+  .boot {
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+    padding: 80px 0; color: var(--sub);
+  }
+  .spinner {
+    width: 16px; height: 16px; border-radius: 50%;
+    border: 2px solid var(--line); border-top-color: var(--brand);
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
   .card {
-    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
-    padding: 16px; box-shadow: 0 1px 2px rgba(16,24,40,.04);
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px; box-shadow: 0 1px 3px rgba(16,24,40,.05);
   }
   .card h2 {
-    font-size: 14px; margin: 0 0 12px; padding-bottom: 8px;
-    border-bottom: 1px solid var(--line); letter-spacing: .02em;
+    margin: 0 0 14px; padding-bottom: 10px; font-size: 14px;
+    border-bottom: 1px solid var(--line); color: var(--brand);
+    display: flex; align-items: center; justify-content: space-between;
   }
-  label { display: block; color: var(--sub); font-size: 12px; margin: 8px 0 4px; }
+  .card h2 small { font-weight: 400; color: var(--sub); }
+
+  label { display: block; font-size: 12px; color: var(--sub); margin: 10px 0 5px; }
   input {
-    width: 100%; padding: 8px 10px; border: 1px solid var(--line);
-    border-radius: 6px; font-size: 13px; background: #fbfcfd;
+    width: 100%; padding: 9px 11px; font-size: 13px; color: var(--ink);
+    background: #fbfcfe; border: 1px solid var(--line); border-radius: 8px;
+    transition: border-color .15s, box-shadow .15s;
   }
-  .row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
-  .row > div { flex: 1; min-width: 110px; }
+  input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px rgba(31,56,100,.08); }
+  .row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+  .row > .field { flex: 1; min-width: 120px; }
+
   button {
-    padding: 8px 14px; border-radius: 6px; border: 1px solid transparent;
-    background: var(--brand); color: #fff; font-size: 13px; cursor: pointer;
+    padding: 9px 16px; font-size: 13px; border-radius: 8px; cursor: pointer;
+    border: 1px solid transparent; background: var(--brand); color: #fff;
+    transition: filter .15s, opacity .15s;
   }
+  button:hover:not(:disabled) { filter: brightness(1.08); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
   button.ghost { background: #fff; color: var(--brand); border-color: var(--line); }
   button.accent { background: var(--accent); }
-  button:disabled { opacity: .5; cursor: not-allowed; }
-  ul { list-style: none; padding: 0; margin: 12px 0 0; }
-  li {
-    border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
-    margin-bottom: 8px; background: #fbfcfd;
+  button.sm { padding: 5px 11px; font-size: 12px; }
+  button.block { width: 100%; margin-top: 14px; }
+
+  .login-wrap { max-width: 420px; margin: 56px auto; }
+  .hint { color: var(--sub); font-size: 12.5px; margin: 0 0 6px; }
+  .err { color: var(--err); font-size: 12.5px; margin: 10px 0 0; }
+
+  .layout {
+    display: grid; gap: 16px;
+    grid-template-columns: minmax(0,1.35fr) minmax(0,1fr);
+    align-items: start;
   }
-  li .title { font-weight: 600; margin-bottom: 2px; }
-  li .meta { color: var(--sub); font-size: 12px; }
-  li .ops { margin-top: 8px; display: flex; gap: 8px; }
+  .layout .wide { grid-column: 1 / -1; }
+  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+
+  .list { list-style: none; margin: 12px 0 0; padding: 0; }
+  .list li {
+    border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 14px; margin-bottom: 10px; background: #fcfdff;
+    transition: border-color .15s;
+  }
+  .list li:hover { border-color: #cdd6e3; }
+  .li-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .li-title { font-weight: 600; }
+  .meta { color: var(--sub); font-size: 12px; margin-top: 4px; }
+  .meta b { color: var(--ink); font-weight: 600; }
+
   .tag {
-    display: inline-block; padding: 1px 6px; border-radius: 4px;
-    font-size: 11px; margin-left: 6px; vertical-align: 1px;
+    flex: 0 0 auto; padding: 2px 9px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; letter-spacing: .02em;
   }
   .tag.ok { background: #e7f4e8; color: var(--ok); }
   .tag.warn { background: #fff2df; color: var(--warn); }
+  .tag.muted { background: #eef1f5; color: var(--sub); }
   .tag.err { background: #fdecea; color: var(--err); }
-  #log {
-    margin-top: 16px; background: #101820; color: #d5dde5; border-radius: 10px;
-    padding: 12px 14px; font: 12px/1.7 ui-monospace, Consolas, monospace;
-    max-height: 260px; overflow: auto;
+
+  .bar {
+    height: 6px; border-radius: 999px; background: #eef1f5;
+    margin: 10px 0 0; overflow: hidden;
   }
-  #log .line:first-child { color: #8ab4f8; }
-  .who { color: var(--sub); font-size: 12px; margin-top: 8px; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+
+  .actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+
+  .empty {
+    text-align: center; color: var(--sub); font-size: 13px;
+    padding: 26px 12px; border: 1px dashed var(--line); border-radius: 10px;
+    margin-top: 12px; background: #fbfcfe;
+  }
+  .empty strong { color: var(--ink); display: block; margin-bottom: 4px; }
+  .skeleton { padding: 14px; color: var(--sub); font-size: 13px; }
+
+  .pager { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; font-size: 12px; color: var(--sub); }
+
+  .checkin-tip { color: var(--sub); font-size: 12px; margin: 0 0 8px; }
+
+  .log-wrap { margin-top: 18px; }
+  .log-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; background: #101820; color: #c9d4e0;
+    border-radius: var(--radius) var(--radius) 0 0; cursor: pointer; font-size: 12.5px;
+  }
+  .log {
+    background: #0d141b; color: #cfd8e3; padding: 10px 14px;
+    border-radius: 0 0 var(--radius) var(--radius);
+    font: 12px/1.75 ui-monospace, Consolas, monospace;
+    max-height: 240px; overflow: auto;
+  }
+  .log .ok { color: #7fd18b; }
+  .log .err { color: #f08a86; }
+  .log .warn { color: #e8b463; }
+  .log .info { color: #9fb3c8; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+    padding: 10px 20px; border-radius: 10px; font-size: 13px; color: #fff;
+    background: #24313f; box-shadow: 0 8px 24px rgba(0,0,0,.18); z-index: 50;
+  }
+  .toast.ok { background: var(--ok); }
+  .toast.err { background: var(--err); }
 </style>
 </head>
 <body>
+<div id="app" v-cloak>
 
-<h1>约练 · 场次预约演示</h1>
-<p class="lead">登录 → 选场馆看场次 → 预约 → 我的预约 → 取消 / 再次预约 → 工作人员核销。每一步的真实 HTTP 状态码都记录在下面的日志里。</p>
-
-<div class="grid">
-
-  <div class="card">
-    <h2>1. 登录</h2>
-    <label>手机号（演示身份）</label>
-    <input id="phone" value="13800138000">
-    <div class="row" style="margin-top:10px">
-      <button class="ghost" onclick="sendCode()">获取验证码</button>
-      <div style="flex:0 0 90px"><label>验证码</label><input id="code"></div>
-      <button onclick="login()">登录</button>
+  <header class="topbar">
+    <div class="brand">约练 <span>· 场次预约演示</span></div>
+    <div class="user-area" v-if="auth.user">
+      <span class="chip">用户 {{ auth.user.id }}<template v-if="auth.user.nickName"> · {{ auth.user.nickName }}</template></span>
+      <button class="ghost sm" @click="logout">退出</button>
     </div>
-    <div class="who" id="who">未登录</div>
-  </div>
+  </header>
 
-  <div class="card">
-    <h2>2. 场馆场次</h2>
-    <div class="row">
-      <div><label>场馆编号</label><input id="venueId" value="1001"></div>
-      <button class="ghost" onclick="loadSessions()">查询</button>
+  <main class="shell">
+
+    <!-- 启动时校验登录态，避免「看起来已登录、实际 401」 -->
+    <div class="boot" v-if="booting">
+      <span class="spinner"></span> 正在校验登录状态…
     </div>
-    <ul id="sessions"></ul>
-  </div>
 
-  <div class="card">
-    <h2>3. 我的预约</h2>
-    <div class="row">
-      <div><label>页码</label><input id="page" value="1"></div>
-      <div><label>每页</label><input id="size" value="5"></div>
-      <button class="ghost" onclick="loadBookings()">刷新</button>
+    <!-- ========== 未登录：只渲染登录卡片，业务区完全不进入 DOM ========== -->
+    <div class="login-wrap" v-else-if="!auth.user">
+      <section class="card">
+        <h2>登录<small>演示环境</small></h2>
+        <p class="hint">登录后才能查看场馆场次、预约记录与核销入口。未登录时页面不请求、不渲染任何业务数据。</p>
+        <label>手机号</label>
+        <input v-model="loginForm.phone" maxlength="11" placeholder="11 位手机号" @keyup.enter="sendCode">
+        <div class="row">
+          <div class="field">
+            <label>验证码</label>
+            <input v-model="loginForm.code" maxlength="6" placeholder="点击左侧获取" @keyup.enter="login">
+          </div>
+          <button class="ghost" :disabled="busy.code" @click="sendCode">{{ busy.code ? '获取中…' : '获取验证码' }}</button>
+        </div>
+        <button class="block" :disabled="busy.login" @click="login">{{ busy.login ? '登录中…' : '登录' }}</button>
+        <p class="err" v-if="loginError">{{ loginError }}</p>
+      </section>
     </div>
-    <div class="who" id="pageInfo"></div>
-    <ul id="bookings"></ul>
-  </div>
 
-  <div class="card">
-    <h2>4. 工作人员核销</h2>
-    <p class="who" style="margin-top:0">用 1001 场馆工作人员登录（13800000001），对场次 9 的预约核销；换 13800000002 应被拒绝。</p>
-    <div class="row">
-      <div><label>预约编号</label><input id="checkinId"></div>
-      <div><label>version</label><input id="checkinVersion" value="0"></div>
-      <button class="accent" onclick="checkIn()">核销</button>
+    <!-- ========== 已登录：业务区 ========== -->
+    <div class="layout" v-else>
+
+      <!-- 场次 -->
+      <section class="card">
+        <h2>场馆场次<small>点「预约」占一个名额</small></h2>
+        <div class="row">
+          <div class="field">
+            <label>场馆编号</label>
+            <input v-model="venueId" @keyup.enter="loadSessions">
+          </div>
+          <button class="ghost" :disabled="busy.sessions" @click="loadSessions">{{ busy.sessions ? '查询中…' : '查询' }}</button>
+        </div>
+
+        <div class="skeleton" v-if="sessionsState === 'loading'">正在加载场次…</div>
+        <div class="empty" v-else-if="sessionsState === 'empty'">
+          <strong>该场馆暂无场次</strong>换个场馆编号再试
+        </div>
+        <div class="empty" v-else-if="sessionsState === 'error'">
+          <strong>场次加载失败</strong>检查场馆编号或稍后重试
+        </div>
+
+        <ul class="list" v-else-if="sessionsState === 'ready'">
+          <li v-for="s in sessions" :key="s.id">
+            <div class="li-head">
+              <span class="li-title">{{ s.title }}</span>
+              <span class="tag" :class="statusOf(s).cls">{{ statusOf(s).text }}</span>
+            </div>
+            <div class="meta">
+              余 <b>{{ s.remaining }}</b> / {{ s.capacity }} · 已报名 {{ s.capacity - s.remaining }}
+              <br>报名 {{ fmt(s.signupStart) }} ~ {{ fmt(s.signupEnd) }}
+              <br>开课 {{ fmt(s.startAt) }} ~ {{ fmt(s.endAt) }} · 场次 {{ s.id }}
+            </div>
+            <div class="bar"><i :style="{ width: pct(s) }"></i></div>
+            <div class="actions">
+              <button :disabled="!s.bookable || busy.book[s.id]" @click="book(s)">
+                {{ busy.book[s.id] ? '预约中…' : (s.bookable ? '预约' : statusOf(s).text) }}
+              </button>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <!-- 我的预约 -->
+      <section class="card">
+        <h2>
+          我的预约
+          <small v-if="bookingsState === 'ready'">共 {{ booking.total }} 条</small>
+        </h2>
+
+        <div class="skeleton" v-if="bookingsState === 'loading'">正在加载…</div>
+        <div class="empty" v-else-if="bookingsState === 'empty'">
+          <strong>还没有预约</strong>在左侧选一个可预约场次，或点「刷新」
+        </div>
+        <div class="empty" v-else-if="bookingsState === 'error'">
+          <strong>加载失败</strong>登录可能已失效，请重新登录
+        </div>
+
+        <ul class="list" v-else-if="bookingsState === 'ready'">
+          <li v-for="b in booking.items" :key="b.id">
+            <div class="li-head">
+              <span class="li-title">预约 {{ b.id }}</span>
+              <span class="tag" :class="bookingTag(b.status).cls">{{ bookingTag(b.status).text }}</span>
+            </div>
+            <div class="meta">
+              场次 {{ b.sessionId }} · version {{ b.version }}
+              <br>创建 {{ fmt(b.createdAt) }} · 更新 {{ fmt(b.updatedAt) }}
+            </div>
+            <div class="actions">
+              <button class="ghost sm" v-if="b.status === 'CONFIRMED'" :disabled="busy.cancel[b.id]" @click="cancel(b)">
+                {{ busy.cancel[b.id] ? '取消中…' : '取消预约' }}
+              </button>
+              <button class="sm" v-if="b.status === 'CANCELLED'" :disabled="busy.rebook[b.id]" @click="rebook(b)">
+                {{ busy.rebook[b.id] ? '提交中…' : '再次预约' }}
+              </button>
+              <button class="ghost sm" v-if="b.status === 'CONFIRMED'" @click="fillCheckin(b)">去核销</button>
+            </div>
+          </li>
+        </ul>
+
+        <div class="pager" v-if="bookingsState === 'ready'">
+          <span>第 {{ booking.page }} / {{ totalPages }} 页</span>
+          <span>
+            <button class="ghost sm" :disabled="booking.page <= 1 || busy.bookings" @click="gotoPage(booking.page - 1)">上一页</button>
+            <button class="ghost sm" :disabled="booking.page >= totalPages || busy.bookings" @click="gotoPage(booking.page + 1)">下一页</button>
+          </span>
+        </div>
+      </section>
+
+      <!-- 核销 -->
+      <section class="card wide">
+        <h2>工作人员核销<small>仅该场馆工作人员可用</small></h2>
+        <p class="checkin-tip">
+          用场馆 1001 的工作人员登录（如 13800000001）才能核销；其他账号会返回 403。
+          version 一般从工单/预约记录获得，点「我的预约」里的「去核销」会自动带入。
+        </p>
+        <div class="row">
+          <div class="field">
+            <label>预约编号</label>
+            <input v-model="checkin.id" placeholder="例如 12" @keyup.enter="doCheckin">
+          </div>
+          <div class="field" style="flex:0 0 120px">
+            <label>version</label>
+            <input v-model="checkin.version" placeholder="0" @keyup.enter="doCheckin">
+          </div>
+          <button class="accent" :disabled="busy.checkin" @click="doCheckin">{{ busy.checkin ? '核销中…' : '核销' }}</button>
+        </div>
+        <p class="err" v-if="checkinHint">{{ checkinHint }}</p>
+      </section>
+
     </div>
-  </div>
 
+    <!-- 请求日志 -->
+    <section class="log-wrap">
+      <div class="log-head" @click="logOpen = !logOpen">
+        <span>请求日志（每一步的真实 HTTP 状态）</span>
+        <span>{{ logOpen ? '收起' : '展开' }}</span>
+      </div>
+      <div class="log" v-show="logOpen">
+        <div v-if="!logs.length" class="info">等待操作…</div>
+        <div v-for="(l, i) in logs" :key="i" :class="l.type">[{{ l.time }}] {{ l.text }}</div>
+      </div>
+    </section>
+
+  </main>
+
+  <div class="toast" :class="toast.type" v-if="toast.msg">{{ toast.msg }}</div>
 </div>
 
-<div id="log"><div class="line">等待操作…</div></div>
-
+<script src="js/vue.global.prod.js"></script>
 <script>
-  // 只有同源就是后端端口时才用相对路径；file:// 或其它静态服务器预览都直连后端
+(function () {
+  const { createApp, ref, reactive, computed, onMounted } = Vue;
+
+  // file:// 或其它静态服务器打开时直连后端；若恰好由 18083 提供则用相对路径
   const API = location.port === '18083' ? '' : 'http://127.0.0.1:18083';
-  let token = sessionStorage.getItem('yuelian_token') || '';
 
-  const logBox = document.getElementById('log');
-  function log(text) {
-    const line = document.createElement('div');
-    line.className = 'line';
-    const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-    line.textContent = '[' + t + '] ' + text;
-    logBox.prepend(line);
-  }
+  createApp({
+    setup() {
+      /* ---------------- 状态 ---------------- */
+      const token = ref(localStorage.getItem('yuelian_token') || '');
+      const booting = ref(true);
+      const auth = reactive({ user: null });
 
-  async function call(method, path, body) {
-    const headers = {};
-    if (token) headers['authorization'] = token;
-    if (body) headers['Content-Type'] = 'application/json';
-    let res;
-    try {
-      res = await fetch(API + path, {
-        method: method,
-        headers: headers,
-        body: body ? JSON.stringify(body) : undefined
+      const loginForm = reactive({ phone: '13800138000', code: '' });
+      const loginError = ref('');
+
+      const venueId = ref('1001');
+      const sessions = ref([]);
+      const sessionsState = ref('idle');       // idle | loading | ready | empty | error
+
+      const booking = reactive({ page: 1, size: 5, total: 0, items: [] });
+      const bookingsState = ref('idle');
+
+      const checkin = reactive({ id: '', version: '' });
+      const checkinHint = ref('');
+
+      const busy = reactive({
+        code: false, login: false, sessions: false, bookings: false,
+        checkin: false, book: {}, cancel: {}, rebook: {}
       });
-    } catch (e) {
-      log(method + ' ' + path + '  网络错误: ' + e.message);
-      return { status: -1, data: null };
-    }
-    // 204 没有响应体，不能按 JSON 解析
-    if (res.status === 204) {
-      log(method + ' ' + path + '  →  204（无状态变化，已处理）');
-      return { status: 204, data: null };
-    }
-    const text = await res.text();
-    let data = null;
-    try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
-    const msg = data && data.errorMsg ? '  ' + data.errorMsg : '';
-    log(method + ' ' + path + '  →  ' + res.status + msg);
-    return { status: res.status, data: data };
-  }
 
-  function tag(status) {
-    if (status >= 200 && status < 300) return '<span class="tag ok">' + status + '</span>';
-    if (status >= 400 && status < 500) return '<span class="tag warn">' + status + '</span>';
-    return '<span class="tag err">' + status + '</span>';
-  }
+      const logs = ref([]);
+      const logOpen = ref(true);
+      const toast = reactive({ msg: '', type: '', timer: null });
 
-  function fmt(dt) {
-    return dt ? String(dt).replace('T', ' ').slice(0, 16) : '';
-  }
-
-  async function sendCode() {
-    const phone = document.getElementById('phone').value.trim();
-    const r = await call('POST', '/user/code?phone=' + encodeURIComponent(phone));
-    if (r.status === 200 && r.data && r.data.data) {
-      document.getElementById('code').value = r.data.data;
-      log('本地演示模式：验证码已直接填入');
-    }
-  }
-
-  async function login() {
-    const phone = document.getElementById('phone').value.trim();
-    const code = document.getElementById('code').value.trim();
-    const r = await call('POST', '/user/login', { phone: phone, code: code });
-    if (r.status === 200 && r.data && r.data.data) {
-      token = r.data.data;
-      sessionStorage.setItem('yuelian_token', token);
-      await whoAmI();
-      await loadBookings();
-    }
-  }
-
-  async function whoAmI() {
-    const r = await call('GET', '/user/me');
-    const name = r.data && r.data.data ? ('用户 ' + r.data.data.id + ' · ' + (r.data.data.nickName || '')) : '未登录';
-    document.getElementById('who').textContent = '当前身份：' + name;
-  }
-
-  async function loadSessions() {
-    const venueId = document.getElementById('venueId').value.trim();
-    const r = await call('GET', '/venues/' + encodeURIComponent(venueId) + '/sessions');
-    const list = document.getElementById('sessions');
-    list.innerHTML = '';
-    if (!r.data || !r.data.data) return;
-    r.data.data.forEach(function (s) {
-      const li = document.createElement('li');
-      const canBook = s.bookable;
-      li.innerHTML =
-        '<div class="title">' + s.title + tag(canBook ? '可报名' : '不可报名') + '</div>' +
-        '<div class="meta">余 ' + s.remaining + '/' + s.capacity +
-        ' · 报名 ' + fmt(s.signupStart) + ' ~ ' + fmt(s.signupEnd) +
-        '<br>开课 ' + fmt(s.startAt) + ' ~ ' + fmt(s.endAt) + ' · 场次 ' + s.id + '</div>' +
-        '<div class="ops"></div>';
-      const ops = li.querySelector('.ops');
-      const btn = document.createElement('button');
-      btn.textContent = '预约';
-      btn.disabled = !canBook;
-      btn.onclick = function () { book(s.id); };
-      ops.appendChild(btn);
-      list.appendChild(li);
-    });
-  }
-
-  async function book(sessionId) {
-    const r = await call('POST', '/sessions/' + sessionId + '/bookings');
-    if (r.status === 201) log('预约成功：编号 ' + r.data.data.id + '，version ' + r.data.data.version);
-    await loadSessions();
-    await loadBookings();
-  }
-
-  async function loadBookings() {
-    const page = document.getElementById('page').value.trim();
-    const size = document.getElementById('size').value.trim();
-    const r = await call('GET', '/bookings/me?page=' + page + '&size=' + size);
-    const list = document.getElementById('bookings');
-    list.innerHTML = '';
-    if (!r.data || !r.data.data) return;
-    const d = r.data.data;
-    document.getElementById('pageInfo').textContent =
-      '共 ' + d.total + ' 条 · 第 ' + d.page + ' 页 · 每页 ' + d.size;
-    d.items.forEach(function (b) {
-      const li = document.createElement('li');
-      const statusTag = b.status === 'CONFIRMED' ? 'ok' : (b.status === 'CANCELLED' ? 'warn' : 'ok');
-      li.innerHTML =
-        '<div class="title">预约 ' + b.id + '<span class="tag ' + statusTag + '">' + b.status + '</span></div>' +
-        '<div class="meta">场次 ' + b.sessionId + ' · version ' + b.version +
-        '<br>创建 ' + fmt(b.createdAt) + ' · 更新 ' + fmt(b.updatedAt) + '</div>' +
-        '<div class="ops"></div>';
-      const ops = li.querySelector('.ops');
-      if (b.status === 'CONFIRMED') {
-        const c = document.createElement('button');
-        c.className = 'ghost';
-        c.textContent = '取消';
-        c.onclick = function () { cancelOrRebook('cancel', b); };
-        ops.appendChild(c);
-      } else if (b.status === 'CANCELLED') {
-        const rb = document.createElement('button');
-        rb.textContent = '再次预约';
-        rb.onclick = function () { cancelOrRebook('rebook', b); };
-        ops.appendChild(rb);
+      /* ---------------- 工具 ---------------- */
+      function stamp() {
+        return new Date().toLocaleTimeString('zh-CN', { hour12: false });
       }
-      list.appendChild(li);
-    });
-  }
+      function log(text, type) {
+        logs.value.unshift({ time: stamp(), text, type: type || 'info' });
+        if (logs.value.length > 80) logs.value.length = 80;
+      }
+      function notify(msg, type) {
+        toast.msg = msg;
+        toast.type = type || 'ok';
+        clearTimeout(toast.timer);
+        toast.timer = setTimeout(function () { toast.msg = ''; }, 2600);
+      }
+      function fmt(v) {
+        return v ? String(v).replace('T', ' ').slice(0, 16) : '';
+      }
+      function pct(s) {
+        if (!s.capacity) return '0%';
+        const used = Math.max(0, s.capacity - s.remaining);
+        return Math.min(100, Math.round(used * 100 / s.capacity)) + '%';
+      }
 
-  async function cancelOrRebook(action, booking) {
-    const r = await call('POST', '/bookings/' + booking.id + '/' + action,
-      { expectedVersion: booking.version });
-    if (r.status === 200) {
-      log(action + ' 成功，新 version ' + r.data.data.version + '，状态 ' + r.data.data.status);
+      /* ---------------- 请求（401 统一处理） ---------------- */
+      async function api(method, path, body, opt) {
+        opt = opt || {};
+        const headers = {};
+        if (token.value) headers.authorization = token.value;
+        if (body) headers['Content-Type'] = 'application/json';
+
+        let res;
+        try {
+          res = await fetch(API + path, {
+            method: method, headers: headers,
+            body: body ? JSON.stringify(body) : undefined
+          });
+        } catch (e) {
+          log(method + ' ' + path + ' → 网络错误：' + e.message, 'err');
+          return { ok: false, status: -1, msg: '网络错误，请确认后端在 18083 运行' };
+        }
+
+        // 401：立即清登录态，业务层不再渲染任何已登录内容
+        if (res.status === 401) {
+          clearAuth();
+          log(method + ' ' + path + ' → 401（登录已失效）', 'warn');
+          return { ok: false, status: 401, msg: '登录已失效，请重新登录' };
+        }
+
+        if (res.status === 204) {
+          log(method + ' ' + path + ' → 204', 'ok');
+          return { ok: true, status: 204, data: null };
+        }
+
+        const text = await res.text();
+        let payload = null;
+        try { payload = text ? JSON.parse(text) : null; } catch (e) { payload = null; }
+
+        const msg = (payload && (payload.errorMsg || payload.message)) || '';
+        const ok = res.status >= 200 && res.status < 300 && (!payload || payload.success !== false);
+        log(method + ' ' + path + ' → ' + res.status + (msg ? ' · ' + msg : ''), ok ? 'ok' : 'err');
+
+        return {
+          ok: ok,
+          status: res.status,
+          data: payload && Object.prototype.hasOwnProperty.call(payload, 'data') ? payload.data : payload,
+          msg: msg
+        };
+      }
+
+      function clearAuth() {
+        token.value = '';
+        auth.user = null;
+        localStorage.removeItem('yuelian_token');
+      }
+
+      /* ---------------- 登录 / 退出 ---------------- */
+      async function sendCode() {
+        loginError.value = '';
+        const phone = loginForm.phone.trim();
+        if (!/^1[3-9]\d{9}$/.test(phone)) { loginError.value = '请输入 11 位手机号'; return; }
+        busy.code = true;
+        try {
+          const r = await api('POST', '/user/code?phone=' + encodeURIComponent(phone));
+          if (r.ok && r.data) {
+            loginForm.code = String(r.data);
+            notify('验证码已回填（演示模式）');
+          } else {
+            loginError.value = r.msg || '获取验证码失败';
+          }
+        } finally { busy.code = false; }
+      }
+
+      async function login() {
+        loginError.value = '';
+        if (!/^1[3-9]\d{9}$/.test(loginForm.phone.trim())) { loginError.value = '请输入 11 位手机号'; return; }
+        if (!loginForm.code.trim()) { loginError.value = '请输入验证码'; return; }
+        busy.login = true;
+        try {
+          const r = await api('POST', '/user/login', {
+            phone: loginForm.phone.trim(),
+            code: loginForm.code.trim()
+          });
+          if (!r.ok || !r.data) { loginError.value = r.msg || '登录失败'; return; }
+
+          token.value = String(r.data);
+          localStorage.setItem('yuelian_token', token.value);
+
+          // 登录后先取身份，成功才进入业务区（避免 token 无效却显示已登录）
+          const me = await api('GET', '/user/me');
+          if (!me.ok || !me.data) { clearAuth(); loginError.value = '登录状态校验失败'; return; }
+          auth.user = me.data;
+
+          notify('登录成功');
+          await Promise.all([loadSessions(), loadBookings()]);
+        } finally { busy.login = false; }
+      }
+
+      async function logout() {
+        try { await api('POST', '/user/logout'); } catch (e) { /* 忽略 */ }
+        clearAuth();
+        sessions.value = [];
+        booking.items = [];
+        booking.total = 0;
+        notify('已退出登录');
+      }
+
+      /* ---------------- 场次 ---------------- */
+      async function loadSessions() {
+        const id = String(venueId.value).trim();
+        if (!id) { return; }
+        sessionsState.value = 'loading';
+        busy.sessions = true;
+        try {
+          const r = await api('GET', '/venues/' + encodeURIComponent(id) + '/sessions');
+          if (!r.ok) { sessionsState.value = 'error'; return; }
+          sessions.value = Array.isArray(r.data) ? r.data : [];
+          sessionsState.value = sessions.value.length ? 'ready' : 'empty';
+        } finally { busy.sessions = false; }
+      }
+
+      async function book(s) {
+        if (!s.bookable) return;
+        busy.book[s.id] = true;
+        try {
+          const r = await api('POST', '/sessions/' + s.id + '/bookings');
+          if (r.ok) {
+            notify('预约成功');
+            await Promise.all([loadSessions(), loadBookings()]);
+          } else {
+            notify(r.msg || '预约失败', 'err');
+          }
+        } finally { busy.book[s.id] = false; }
+      }
+
+      // 用服务端 bookable 作为唯一裁决，前端只负责解释「为什么不可约」
+      function statusOf(s) {
+        if (s.status === 'CANCELLED') return { text: '已取消', cls: 'muted' };
+        if (s.bookable) return { text: '可预约', cls: 'ok' };
+        if (s.remaining !== null && s.remaining !== undefined && s.remaining <= 0) return { text: '已约满', cls: 'warn' };
+        const t = Date.now();
+        if (s.signupStart && t < new Date(s.signupStart).getTime()) return { text: '未到报名时间', cls: 'muted' };
+        if (s.signupEnd && t > new Date(s.signupEnd).getTime()) return { text: '报名已截止', cls: 'muted' };
+        if (s.endAt && t > new Date(s.endAt).getTime()) return { text: '已结束', cls: 'muted' };
+        return { text: '不可预约', cls: 'muted' };
+      }
+
+      /* ---------------- 我的预约 ---------------- */
+      async function loadBookings() {
+        bookingsState.value = 'loading';
+        busy.bookings = true;
+        try {
+          const r = await api('GET', '/bookings/me?page=' + booking.page + '&size=' + booking.size);
+          if (!r.ok) { bookingsState.value = 'error'; return; }
+          const d = r.data || {};
+          booking.total = d.total || 0;
+          booking.items = d.items || [];
+          bookingsState.value = booking.items.length ? 'ready' : 'empty';
+        } finally { busy.bookings = false; }
+      }
+
+      const totalPages = computed(function () {
+        return Math.max(1, Math.ceil(booking.total / booking.size));
+      });
+
+      async function gotoPage(p) {
+        const target = Math.min(Math.max(1, p), totalPages.value);
+        if (target === booking.page) return;
+        booking.page = target;
+        await loadBookings();
+      }
+
+      function bookingTag(status) {
+        if (status === 'CONFIRMED') return { text: '已预约', cls: 'ok' };
+        if (status === 'CANCELLED') return { text: '已取消', cls: 'muted' };
+        if (status === 'CHECKED_IN') return { text: '已核销', cls: 'warn' };
+        return { text: status || '未知', cls: 'muted' };
+      }
+
+      async function cancel(b) {
+        busy.cancel[b.id] = true;
+        try {
+          const r = await api('POST', '/bookings/' + b.id + '/cancel', { expectedVersion: b.version });
+          if (r.ok) {
+            notify('已取消预约');
+            await Promise.all([loadSessions(), loadBookings()]);
+          } else {
+            notify(r.msg || '取消失败', 'err');
+          }
+        } finally { busy.cancel[b.id] = false; }
+      }
+
+      async function rebook(b) {
+        busy.rebook[b.id] = true;
+        try {
+          const r = await api('POST', '/bookings/' + b.id + '/rebook', { expectedVersion: b.version });
+          if (r.ok) {
+            notify('再次预约成功');
+            await Promise.all([loadSessions(), loadBookings()]);
+          } else {
+            notify(r.msg || '再次预约失败', 'err');
+          }
+        } finally { busy.rebook[b.id] = false; }
+      }
+
+      /* ---------------- 核销 ---------------- */
+      function fillCheckin(b) {
+        checkin.id = String(b.id);
+        checkin.version = String(b.version);
+        checkinHint.value = '已带入预约 ' + b.id + '，确认是本人预约后点「核销」';
+      }
+
+      async function doCheckin() {
+        checkinHint.value = '';
+        const id = checkin.id.trim();
+        const version = parseInt(checkin.version, 10);
+        if (!id) { checkinHint.value = '请输入预约编号'; return; }
+        if (isNaN(version)) { checkinHint.value = 'version 必须是数字'; return; }
+
+        busy.checkin = true;
+        try {
+          const r = await api('POST', '/bookings/' + encodeURIComponent(id) + '/check-in', { expectedVersion: version });
+          if (r.ok) {
+            notify('核销成功');
+            checkinHint.value = '核销成功，状态 ' + ((r.data && r.data.status) || 'CHECKED_IN');
+            await loadBookings();
+          } else if (r.status === 403) {
+            checkinHint.value = '403：当前账号不是该场馆工作人员';
+          } else {
+            checkinHint.value = r.msg || '核销失败';
+          }
+        } finally { busy.checkin = false; }
+      }
+
+      /* ---------------- 启动：先校验 token，再决定渲染哪一屏 ---------------- */
+      onMounted(async function () {
+        if (token.value) {
+          const me = await api('GET', '/user/me');
+          if (me.ok && me.data) {
+            auth.user = me.data;
+          } else {
+            clearAuth();  // token 过期/伪造 → 不展示任何已登录内容
+          }
+        }
+        booting.value = false;
+        if (auth.user) {
+          await Promise.all([loadSessions(), loadBookings()]);
+        }
+      });
+
+      return {
+        token, booting, auth, loginForm, loginError, venueId,
+        sessions, sessionsState, booking, bookingsState, totalPages,
+        checkin, checkinHint, busy, logs, logOpen, toast,
+        sendCode, login, logout, loadSessions, loadBookings,
+        book, cancel, rebook, gotoPage, statusOf, bookingTag, fillCheckin, doCheckin,
+        fmt, pct
+      };
     }
-    await loadBookings();
-    await loadSessions();
-  }
-
-  async function checkIn() {
-    const id = document.getElementById('checkinId').value.trim();
-    const version = parseInt(document.getElementById('checkinVersion').value, 10);
-    const r = await call('POST', '/bookings/' + id + '/check-in', { expectedVersion: version });
-    if (r.status === 200) log('核销成功：状态 ' + r.data.data.status + '，新 version ' + r.data.data.version);
-    await loadBookings();
-  }
-
-  if (token) {
-    whoAmI().then(loadBookings).catch(function () {});
-  }
+  }).mount('#app');
+})();
 </script>
 </body>
 </html>
